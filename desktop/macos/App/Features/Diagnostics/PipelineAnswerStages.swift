@@ -1,5 +1,4 @@
 import AppKit
-import DesktopFeature
 import LocalAPI
 import SwiftUI
 

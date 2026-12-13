@@ -13,6 +13,10 @@ on:
         description: Report native app coverage and publish an ad hoc prerelease when create_tag is enabled
         type: boolean
         default: false
+      preview_number:
+        description: Reuse an unpublished preview number after a failed build (defaults to run number)
+        type: string
+        required: false
       native_inference:
         description: Exercise the Debian package with the catalog Qwen weights
         type: boolean
@@ -44,6 +48,7 @@ jobs:
         env:
           CREATE_TAG: ${{ inputs.create_tag || false }}
           PREVIEW: ${{ inputs.preview || false }}
+          PREVIEW_NUMBER: ${{ inputs.preview_number }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -56,7 +61,15 @@ jobs:
           fi
           candidate_tag="v$version"
           if [[ $PREVIEW == true ]]; then
-            candidate_tag="$candidate_tag-preview.$GITHUB_RUN_NUMBER"
+            number=${PREVIEW_NUMBER:-$GITHUB_RUN_NUMBER}
+            if [[ ! $number =~ ^[1-9][0-9]*$ ]]; then
+              echo "Expected a positive preview number." >&2
+              exit 1
+            fi
+            candidate_tag="$candidate_tag-preview.$number"
+          elif [[ -n $PREVIEW_NUMBER ]]; then
+            echo "A preview number requires preview mode." >&2
+            exit 1
           fi
           if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "$candidate_tag" ]]; then
             echo "Expected release tag $candidate_tag." >&2

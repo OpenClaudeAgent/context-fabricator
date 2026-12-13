@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import LocalAPI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {

@@ -591,9 +591,7 @@ final class AnswersUITests: XCTestCase {
     ).firstMatch
     XCTAssertTrue(entry.waitForExistence(timeout: 5))
     entry.click()
-    let detail = app.staticTexts["session-answer-question"]
-    XCTAssertTrue(detail.waitForExistence(timeout: 5))
-    XCTAssertEqual(detail.label, question)
+    assertTraceText(question, identifier: "session-answer-question", in: app)
     app.buttons["view-answer-trace"].click()
     let panes = app.radioGroups["trace-inspector-pane"]
     XCTAssertTrue(panes.waitForExistence(timeout: 5))
@@ -628,6 +626,8 @@ final class AnswersUITests: XCTestCase {
       try? FileManager.default.removeItem(at: directory)
     }
     let assets = try launchAnswerFixture(in: app, directory: directory)
+    // A ready corpus keeps the model switch independent of first-run connection prompts.
+    try seedAnswerCorpus(in: directory)
     let warmupGate = assets.appending(path: "Qwen3-4B-Instruct-2507-Q5_K_M.startup-gate")
     try Data().write(to: warmupGate)
     let original = try BackendEndpoint.read(in: directory)
@@ -635,7 +635,7 @@ final class AnswersUITests: XCTestCase {
     let picker = app.descendants(matching: .any).matching(identifier: "generation-model-picker")
       .firstMatch
     XCTAssertTrue(picker.waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts["Ask about your corpus"].exists)
+    XCTAssertTrue(app.staticTexts["Ask about your corpus"].waitForExistence(timeout: 5))
     let question = app.textViews["answer-question"]
     enterTwoQuestionLines(in: question)
     let ask = app.buttons["Ask locally"]

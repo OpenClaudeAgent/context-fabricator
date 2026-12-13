@@ -24,12 +24,7 @@ final class ModelLibraryUITests: XCTestCase {
     app.launchEnvironment["CTXFAB_TEST_HUGGING_FACE_PORT"] = port
     _ = try launchLibrary(in: app, directory: directory, bundledRuntime: true)
     _ = try BackendEndpoint.read(in: directory)
-    let manage = app.buttons["manage-models"]
-    XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    manage.click()
-    let setup = app.buttons["Set Up Answers…"]
-    XCTAssertTrue(setup.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    setup.click()
+    openGuidedSetup(in: app)
     selectQ5ForSetup(in: app)
     startQ5Download(in: app)
     verifyQ5DownloadProgress(0, in: app)
@@ -82,6 +77,15 @@ final class ModelLibraryUITests: XCTestCase {
     request.httpMethod = "POST"
     let (_, response) = try await URLSession.shared.data(for: request)
     XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+  }
+
+  private func openGuidedSetup(in app: XCUIApplication) {
+    let manage = app.buttons["manage-models"]
+    XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    manage.click()
+    let setup = app.buttons["Set Up Answers…"]
+    XCTAssertTrue(setup.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    setup.click()
   }
 
   private func selectQ5ForSetup(in app: XCUIApplication) {
@@ -265,9 +269,7 @@ final class ModelLibraryUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Settings saved."].waitForExistence(timeout: 5))
 
     app.selectWorkspace("answers")
-    let setup = app.buttons["set-up-answers"]
-    XCTAssertTrue(setup.waitForExistence(timeout: 8))
-    setup.click()
+    openGuidedSetup(in: app)
     let embedding = semanticSearchToggle(in: app)
     XCTAssertTrue(embedding.waitForExistence(timeout: 8))
     XCTAssertEqual(embedding.value as? Int, 0)

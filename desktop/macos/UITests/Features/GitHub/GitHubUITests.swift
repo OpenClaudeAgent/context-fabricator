@@ -329,7 +329,7 @@ final class GitHubUITests: XCTestCase {
     ask.click()
     let citation = app.links["answer-citation"]
     XCTAssertTrue(citation.waitForExistence(timeout: 12), app.debugDescription)
-    XCTAssertEqual(citation.label, "src/lib.rs#L1-L2 @ bbbbbbbbbb")
+    XCTAssertEqual(citation.label, "src/lib.rs#L2 @ bbbbbbbbbb")
     XCTAssertTrue(app.staticTexts["The call is in src/lib.rs."].exists)
     let excerpt = "fn call(){crate::target::graph_example();}"
     let quote = app.staticTexts.matching(
