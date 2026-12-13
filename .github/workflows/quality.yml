@@ -3,6 +3,9 @@ name: macOS qualification
 on:
   workflow_call:
     inputs:
+      native_ui_only:
+        type: boolean
+        default: false
       preview:
         type: boolean
         default: false

@@ -201,11 +201,16 @@ final class AnswersUITests: XCTestCase {
       NSPredicate(format: "value == %@", "Conclusion: cancelled")
     ).firstMatch
     XCTAssertTrue(answer.exists)
-    // The inspector sheet can be wider than its parent window.
-    XCTAssertTrue(inspect.wait(for: \.isHittable, toEqual: true, timeout: 5))
-    XCTAssertTrue(app.sheets.firstMatch.frame.contains(inspect.frame))
-    inspect.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-    XCTAssertTrue(app.buttons["answer-pipeline-stage-retrieval"].isSelected)
+    // The result is in a scroll view. Click its visible center without XCUI auto-scrolling.
+    let sheet = app.sheets.firstMatch
+    let frame = inspect.frame
+    XCTAssertFalse(frame.isEmpty)
+    XCTAssertTrue(sheet.frame.contains(frame))
+    sheet.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: frame.midX - sheet.frame.minX, dy: frame.midY - sheet.frame.minY))
+      .click()
+    let retrieval = app.buttons["answer-pipeline-stage-retrieval"]
+    XCTAssertTrue(retrieval.wait(for: \.isSelected, toEqual: true, timeout: 5))
     app.buttons["answer-pipeline-stage-embedding"].click()
     XCTAssertTrue(app.staticTexts["Exact workflow attempt"].exists)
     selectVerification(in: app)

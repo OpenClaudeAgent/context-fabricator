@@ -17,6 +17,10 @@ on:
         description: Reuse an unpublished preview number after a failed build (defaults to run number)
         type: string
         required: false
+      resume_after_ui_fix:
+        description: Failed preview run ID on the parent commit. Recheck native UI and reuse qualified packages.
+        type: string
+        required: false
       native_inference:
         description: Exercise the Debian package with the catalog Qwen weights
         type: boolean
@@ -24,6 +28,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-candidate-${{ github.ref }}
@@ -38,10 +43,49 @@ jobs:
       version: ${{ steps.source.outputs.version }}
       revision: ${{ steps.source.outputs.revision }}
       tag: ${{ steps.source.outputs.tag }}
+      packages: ${{ steps.resume.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the original package qualification for a UI-only retry
+        id: resume
+        if: inputs.resume_after_ui_fix != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.resume_after_ui_fix }}
+          ACCEPT_REUSE: ${{ inputs.preview && inputs.create_tag && !inputs.native_inference && github.ref == 'refs/heads/main' }}
+        run: |
+          [[ $ACCEPT_REUSE == true && $RUN =~ ^[1-9][0-9]*$ ]] || exit 1
+          base=$(git rev-parse HEAD^)
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN"
+          gh api "$api" | jq -e --arg base "$base" '
+            .path == ".github/workflows/release.yml" and .event == "workflow_dispatch"
+            and .head_branch == "main" and .head_sha == $base and .conclusion == "failure"'
+          git diff --name-only --exit-code "$base" HEAD -- . ':!desktop/macos/UITests/**' \
+            ':!.github/workflows/release.yml' ':!.github/workflows/quality.yml'
+          gh api "$api/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+            ([
+              "Verify candidate version and revision",
+              "Qualify macOS / Swift and Rust quality gates",
+              "Qualify macOS / macOS product and packaged backend",
+              "Qualify macOS / macOS runtime diagnostics and controlled failures",
+              "Qualify macOS / macOS arm64 release package",
+              "Qualify Qt / Debian package and pinned CPU runtime (Linux x86-64)",
+              "Qualify Qt / Qt sanitizers (macOS arm64)",
+              "Qualify Qt / Qt coverage (macOS arm64)",
+              "Qualify Qt / Qt sanitizers (Linux x86-64)",
+              "Qualify Qt / Qt coverage (Linux x86-64)"
+            ] - $passed) == [] and
+            all(.jobs[];
+              .conclusion == "success" or
+              (.name | startswith("Qualify macOS / macOS UI tests (")) or
+              .name == "Qualify macOS / Native Swift application coverage" or
+              (.conclusion == "skipped" and
+                (.name == "Verify and assemble the packages" or .name == "Deliver packages to GitHub Releases")))'
+          echo "packages=$RUN" >> "$GITHUB_OUTPUT"
       - name: Match the CLI, server, macOS app and tag versions
         id: source
         shell: bash
@@ -94,10 +138,12 @@ jobs:
     uses: ./.github/workflows/quality.yml
     with:
       preview: ${{ inputs.preview || false }}
+      native_ui_only: ${{ needs.source.outputs.packages != '' }}
 
   qt:
     name: Qualify Qt
     needs: source
+    if: needs.source.outputs.packages == ''
     uses: ./.github/workflows/qt.yml
     with:
       native_inference: ${{ inputs.native_inference || false }}
@@ -106,6 +152,9 @@ jobs:
   candidate:
     name: Verify and assemble the packages
     needs: [source, macos, qt]
+    if: >-
+      !cancelled() && needs.source.result == 'success' && needs.macos.result == 'success' &&
+      (needs.qt.result == 'success' || (needs.qt.result == 'skipped' && needs.source.outputs.packages != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -115,16 +164,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-macos-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.packages || github.run_id }}
           path: ${{ runner.temp }}/release-packages/macos
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux-amd64
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.packages || github.run_id }}
           path: ${{ runner.temp }}/release-packages/linux
       - name: Verify package integrity and write checksums
         shell: bash
         env:
           VERSION: ${{ needs.source.outputs.version }}
           REVISION: ${{ needs.source.outputs.revision }}
+          PACKAGE_RUN: ${{ needs.source.outputs.packages }}
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
           PREVIEW: ${{ inputs.preview || false }}
         run: |
@@ -136,6 +190,10 @@ jobs:
             "$RUNNER_TEMP/release-candidate" "$VERSION" "$debian_version"
           notes="$RUNNER_TEMP/release-candidate/RELEASE-NOTES.md"
           printf 'Context Fabricator %s. Source commit %s.\n\n' "$VERSION" "$REVISION" > "$notes"
+          if [[ -n $PACKAGE_RUN ]]; then
+            printf 'Unchanged binaries from [package qualification](%s/%s/actions/runs/%s).\n\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PACKAGE_RUN" >> "$notes"
+          fi
           if [[ $PREVIEW == true ]]; then
             cat >> "$notes" <<EOF
           This preview includes the ad hoc signed macOS arm64 app for testing and
@@ -160,7 +218,7 @@ jobs:
   release:
     name: Deliver packages to GitHub Releases
     needs: [source, candidate]
-    if: needs.source.outputs.tag != ''
+    if: "!cancelled() && needs.candidate.result == 'success' && needs.source.outputs.tag != ''"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
