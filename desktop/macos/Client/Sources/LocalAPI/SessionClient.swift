@@ -36,6 +36,22 @@ public struct SessionClient: Sendable {
     }
   }
 
+  public func answerProgress(_ id: UUID) async throws -> Components.Schemas.AnswerProgress {
+    try await client.readAnswerProgress(path: .init(requestId: id.uuidString)).ok.body.json
+  }
+
+  public func answerReadiness(
+    repositoryId: Int64?, branch: String?, includeSearchableRepositories: Bool = false,
+    includeSourceFreshness: Bool = false
+  ) async throws -> Components.Schemas.AnswerReadiness {
+    try await client.readAnswerReadiness(
+      query: .init(
+        repositoryId: repositoryId, branch: branch,
+        includeSearchableRepositories: includeSearchableRepositories ? true : nil,
+        includeSourceFreshness: includeSourceFreshness ? true : nil)
+    ).ok.body.json
+  }
+
   public func generationModels() async throws -> Components.Schemas.GenerationModels {
     try await client.readGenerationModels().ok.body.json
   }

@@ -55,12 +55,4 @@ ColumnLayout {
         wrapMode: Text.Wrap
         ToolTip.text: panel.usage.feedback
     }
-    Label {
-        Layout.fillWidth: true
-        Layout.topMargin: 12
-        visible: panel.groupCount === 0
-        text: panel.usage.busy ? qsTr("Loading answer usage…") : panel.usage.ready && panel.usage.feedback === "" ? qsTr("No Answer Usage Yet") : qsTr("Answer Usage Unavailable")
-        color: Theme.muted
-        wrapMode: Text.Wrap
-    }
 }

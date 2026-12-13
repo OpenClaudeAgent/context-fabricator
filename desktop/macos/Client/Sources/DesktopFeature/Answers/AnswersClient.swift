@@ -60,39 +60,64 @@ public struct AnswersClient: Sendable {
     @Sendable (Int64) async throws -> Components.Schemas.GitHubHistory
   public typealias MaterializeHistory = @Sendable (HistorySelection) async throws -> Void
 
+  public typealias ReadReadiness =
+    @Sendable (CodeSelection?, Bool) async throws -> Components.Schemas.AnswerReadiness
+
+  let readReadiness: ReadReadiness
+  let readProgress: @Sendable (UUID) async throws -> Components.Schemas.AnswerProgress
   let ask: Ask
   let askCode: AskCode
   let askHistory: AskHistory
   let askActions: AskActions
   let loadActions: LoadActions
   let loadRepositories: LoadRepositories
+  let resolveHistoryScope:
+    @Sendable (Components.Schemas.AnswerHistoryScope) async throws ->
+      Components.Schemas.AnswerHistoryResumeScope
+  let refreshSource: @Sendable (Int64) async throws -> Void
   let refreshHistory: RefreshHistory
   let materializeHistory: MaterializeHistory
   let cancel: Cancel
   let loadModels: LoadModels
   let selectModel: SelectModel
 
-  public init(
+  @preconcurrency public init(
     ask: @escaping Ask = { _, _ in throw BackendConnectionError.helperExited },
     askCode: @escaping AskCode = { _, _, _ in throw BackendConnectionError.helperExited },
     askHistory: @escaping AskHistory = { _, _, _ in throw BackendConnectionError.helperExited },
     askActions: @escaping AskActions = { _, _, _ in throw BackendConnectionError.helperExited },
     loadActions: @escaping LoadActions = { _ in throw BackendConnectionError.helperExited },
     loadRepositories: @escaping LoadRepositories = { [] },
+    resolveHistoryScope:
+      @escaping @Sendable (Components.Schemas.AnswerHistoryScope) async throws ->
+      Components.Schemas.AnswerHistoryResumeScope = { _ in
+        throw BackendConnectionError.helperExited
+      },
+    refreshSource: @escaping @Sendable (Int64) async throws -> Void = {
+      _ in throw BackendConnectionError.helperExited
+    },
     refreshHistory: @escaping RefreshHistory = { _ in throw BackendConnectionError.helperExited },
     materializeHistory: @escaping MaterializeHistory = { _ in
       throw BackendConnectionError.helperExited
     },
     cancel: @escaping Cancel = { _ in throw BackendConnectionError.helperExited },
     loadModels: @escaping LoadModels = { .init(profiles: []) },
-    selectModel: @escaping SelectModel = { _ in throw BackendConnectionError.helperExited }
+    selectModel: @escaping SelectModel = { _ in throw BackendConnectionError.helperExited },
+    readReadiness: @escaping ReadReadiness = { _, _ in throw BackendConnectionError.helperExited },
+    readProgress: @escaping @Sendable (UUID) async throws -> Components.Schemas.AnswerProgress = {
+      _ in throw BackendConnectionError.helperExited
+    }
   ) {
+    self.readReadiness = readReadiness
+    self.readProgress = readProgress
     self.ask = ask
     self.askCode = askCode
     self.askHistory = askHistory
     self.askActions = askActions
     self.loadActions = loadActions
     self.loadRepositories = loadRepositories
+    self.resolveHistoryScope = resolveHistoryScope
+    self.refreshSource = refreshSource
     self.refreshHistory = refreshHistory
     self.materializeHistory = materializeHistory
     self.cancel = cancel

@@ -18,6 +18,7 @@ struct BenchmarkCase {
     QString expected;
     QString source;
     std::optional<openapi::BenchmarkAction> action = {};
+    QString title = {};
 };
 
 struct BenchmarkSuite {

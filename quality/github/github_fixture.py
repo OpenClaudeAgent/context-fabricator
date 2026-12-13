@@ -93,6 +93,26 @@ GRAPH_ROOT = b"pub mod target;\r\nfn call(){crate::target::graph_example();}\r\n
 GRAPH_TARGET = b"pub fn graph_example() {}\n"
 GRAPH_MAIN = b"fn main() {}\nfn local_only() {}\n"
 
+HISTORY_DECLARATIONS = {
+    "queue.py": (
+        b'def existing_step():\n    return "old"\n\nHELP = """\n"""\n',
+        b'def existing_step():\n    return "updated"\n\nHELP = """\ndef fake_step():\n    pass\n"""\n'
+        b'\n@instrument\nasync def resolve_stage(\n    queue,\n):\n    # Await the next queue item.\n    return await queue.next(\n        queue.default_options,\n    )\n'
+        b'\nrun_stage()\n',
+    ),
+    "payload.ts": (
+        b'export function changed_payload() { return 1; }\nconst KEEP = 1;\n',
+        b'export function changed_payload() { return 2; }\nconst KEEP = 1;\n\n'
+        b'export async function* wrap_payload(source: Inbox) {\n    yield source.payload;\n}\n'
+        b'\nwrap_existing();\n',
+    ),
+    "handler.tsx": (
+        None,
+        b'export const render_panel = (title: string) => {\n    return <header>{title}</header>;\n};\n',
+    ),
+}
+
+
 def blob_id(content):
     return hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
 
@@ -292,6 +312,10 @@ def collect_route(path):
                 if (directory / "history-context-opening").exists():
                     contents = HISTORY_CONTEXT_OPEN_NEW
                 trees[oid] = [blob_entry("sender.rs", contents)]
+        if (directory / "history-declarations").exists() and oid in (SRC_A, SRC_B):
+            trees[oid] = [blob_entry(name, versions[int(oid == SRC_B)])
+                          for name, versions in HISTORY_DECLARATIONS.items()
+                          if versions[int(oid == SRC_B)] is not None]
         if oid == SRC_A and (directory / "purge-answers").exists():
             trees[oid].append(blob_entry("purge.rs", ALPHA_PURGE_SOURCE))
         if (directory / "collect-graph").exists() and oid in (SRC_A, SRC_B):
@@ -307,11 +331,15 @@ def collect_route(path):
             trees[oid] = [blob_entry("policy.rs", LINKED_DECLARATION),
                           blob_entry("settlement.rs", LINKED_USAGE)]
         if oid in trees:
-            return 200, {"sha": oid, "truncated": (directory / "history-truncated").exists(), "tree": trees[oid]}
+            truncated = (directory / "history-truncated").exists() or (
+                oid == ROOT_B and (directory / "truncate-refresh-tree").exists()
+            )
+            return 200, {"sha": oid, "truncated": truncated, "tree": trees[oid]}
     for content in (SHARED, REMOVED, NEW, HISTORY_OLD, HISTORY_NEW, GRAPH_ROOT, GRAPH_TARGET, GRAPH_MAIN, ATTEMPT_DECOY, OBSERVED_SCOPE_DECOY,
                     HISTORY_CONTEXT_OLD, HISTORY_CONTEXT_NEW, HISTORY_CONTEXT_CHANGED,
                     HISTORY_CONTEXT_OPEN_OLD, HISTORY_CONTEXT_OPEN_NEW,
-                    ALPHA_PURGE_SOURCE, LINKED_DECLARATION, LINKED_USAGE, *PACKING_SOURCES.values()):
+                    ALPHA_PURGE_SOURCE, LINKED_DECLARATION, LINKED_USAGE, *PACKING_SOURCES.values(),
+                    *(content for pair in HISTORY_DECLARATIONS.values() for content in pair if content is not None)):
         oid = blob_id(content)
         if path == PREFIX + "/git/blobs/" + oid:
             if content == NEW and (directory / "fail-code").exists():
@@ -429,12 +457,13 @@ class GitHub(BaseHTTPRequestHandler):
         if route.path == PREFIX + "/git/blobs/" + blob_id(NEW) and (directory / "throttle-code").exists():
             self.respond(429, {}, {"Retry-After": "1"})
             return
-        hold = directory / "hold-code-tree"
-        if route.path == PREFIX + "/git/trees/" + ROOT_B and hold.exists():
-            (directory / "held-code-tree").touch()
-            deadline = time.monotonic() + 5
-            while hold.exists() and time.monotonic() < deadline:
-                time.sleep(0.01)
+        for root, hold_file in [(ROOT_A, "hold-initial-code-tree"), (ROOT_B, "hold-code-tree")]:
+            hold = directory / hold_file
+            if route.path == PREFIX + "/git/trees/" + root and hold.exists():
+                (directory / hold_file.replace("hold-", "held-", 1)).touch()
+                deadline = time.monotonic() + (10 if os.getenv("CTXFAB_SOURCE_FRESHNESS_SCENARIO") else 5)
+                while hold.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
         hold = directory / "hold-code-blob"
         if route.path == PREFIX + "/git/blobs/" + blob_id(NEW) and hold.exists():
             (directory / "held-code-blob").touch()

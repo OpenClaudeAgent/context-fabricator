@@ -1,7 +1,6 @@
-use std::ops::Range;
-
-use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use rusqlite::OptionalExtension;
+
+use crate::domain::corpus::markdown::matching_heading;
 
 use super::{CANDIDATE_COLUMNS, Connection, SearchHit, SearchQuery, hit};
 
@@ -27,7 +26,7 @@ pub(super) fn visible_section(
     let Some((path, blob, text)) = file else {
         return Ok(None);
     };
-    let Some(section) = matching_heading(query, &text) else {
+    let Some(section) = matching_heading(query.terms(), &text) else {
         return Ok(None);
     };
     let offset = u32::try_from(section.start).unwrap_or(u32::MAX);
@@ -58,55 +57,6 @@ pub(super) fn visible_section(
         })?;
         Some(hit)
     }))
-}
-
-fn matching_heading(query: &SearchQuery, text: &str) -> Option<Range<usize>> {
-    let terms: Vec<_> = query
-        .terms()
-        .iter()
-        .map(|term| term.to_lowercase())
-        .collect();
-    let mut seen_heading = false;
-    let mut active = false;
-    let mut rendered = String::new();
-    let mut best = None;
-    let mut best_score = 0;
-    for (event, span) in Parser::new(text).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                active = seen_heading || level != HeadingLevel::H1;
-                seen_heading = true;
-                rendered.clear();
-            }
-            Event::Text(text) | Event::Code(text) if active => rendered.push_str(&text),
-            Event::SoftBreak | Event::HardBreak if active => rendered.push(' '),
-            Event::End(TagEnd::Heading(_)) if active => {
-                active = false;
-                let words: Vec<_> = rendered
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|word| !word.is_empty())
-                    .collect();
-                // Require the complete heading. A common word such as "the" alone
-                // does not make an unrelated section relevant.
-                if words.iter().any(|word| word.chars().count() >= 4)
-                    && words
-                        .iter()
-                        .all(|word| terms.contains(&word.to_lowercase()))
-                {
-                    match words.len().cmp(&best_score) {
-                        std::cmp::Ordering::Greater => {
-                            best_score = words.len();
-                            best = Some(span);
-                        }
-                        std::cmp::Ordering::Equal => best = None,
-                        std::cmp::Ordering::Less => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    best
 }
 
 pub(super) fn authority_passages(

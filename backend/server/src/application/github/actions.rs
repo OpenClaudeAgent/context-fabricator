@@ -5,11 +5,11 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use super::{
-    GitHubFuture, finish_collection,
+    GitHub, GitHubFuture, finish_collection,
     history::{self, SourceRequest},
 };
 use crate::application::credentials::{CredentialError, CredentialStore};
-use crate::application::telemetry::{Stage, TraceContext, TraceLink, TraceOrigin};
+use crate::application::telemetry::{Observer, Stage, TraceContext, TraceLink, TraceOrigin};
 use crate::domain::github::{
     Error,
     actions::{Due, Run, Scope, Snapshot, State, Workflow, retain_recent_attempts},
@@ -344,4 +344,82 @@ async fn attach_definitions(
         workflow.definition = Some(text);
     }
     Ok(())
+}
+
+impl GitHub {
+    #[must_use]
+    pub fn with_actions(
+        mut self,
+        source: Arc<dyn Source>,
+        store: Arc<dyn Store>,
+        now: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        self.actions = Some(Collector::new(source, store, now));
+        self
+    }
+
+    /// # Errors
+    /// Rejects invalid IDs or unavailable storage.
+    pub fn actions_state(&self, id: i64) -> Result<crate::domain::github::actions::State, Error> {
+        if id <= 0 {
+            return Err(Error::InvalidSelection);
+        }
+        self.actions.as_ref().ok_or(Error::Storage)?.state(id)
+    }
+
+    /// # Errors
+    /// Rejects invalid, unauthorized, stale, or unavailable Actions refreshes.
+    pub async fn refresh_actions(
+        &self,
+        id: i64,
+        trace: Option<TraceOrigin<'_>>,
+    ) -> Result<crate::domain::github::actions::Snapshot, Error> {
+        if id <= 0 {
+            return Err(Error::InvalidSelection);
+        }
+        self.actions
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .refresh(
+                id,
+                None,
+                self.credentials.as_deref().ok_or(Error::Credentials)?,
+                trace,
+                |reference| self.store.expire(reference),
+            )
+            .await
+    }
+
+    /// # Errors
+    /// Returns an error if Actions scheduling state is unavailable.
+    pub fn next_actions(&self) -> Result<Option<crate::domain::github::actions::Due>, Error> {
+        if self.credentials.is_none() {
+            return Ok(None);
+        }
+        self.actions.as_ref().map_or(Ok(None), Collector::next)
+    }
+
+    /// # Errors
+    /// Returns an error if the selected schedule changed or collection fails.
+    pub async fn run_actions(
+        &self,
+        due: &crate::domain::github::actions::Due,
+        observer: Option<&dyn Observer>,
+    ) -> Result<(), Error> {
+        self.actions
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .refresh(
+                due.repository_id,
+                Some(due),
+                self.credentials.as_deref().ok_or(Error::Credentials)?,
+                observer.map(|observer| TraceOrigin {
+                    observer,
+                    parent: None,
+                }),
+                |reference| self.store.expire(reference),
+            )
+            .await
+            .map(|_| ())
+    }
 }

@@ -2,7 +2,8 @@
 
 use tokio::{sync::watch, task::JoinHandle};
 
-use super::{Artifact, DownloadError, InstallationStage, State, StoredDownload};
+use super::StoredDownload;
+use crate::domain::model::{Artifact, DownloadError, InstallationStage, State};
 
 pub(super) struct Job {
     pub(super) artifact: Artifact,
@@ -29,15 +30,15 @@ impl Job {
     }
 
     /// Fence completion before releasing the lock and aborting the transfer.
-    pub(super) fn interrupt(&mut self) -> Option<(JoinHandle<()>, Option<SavedPhase>)> {
+    pub(super) fn interrupt(&mut self) -> Option<(Transfer, Option<SavedPhase>)> {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         if let Phase::Active(transfer) = phase {
             if transfer.is_pausing() {
                 self.phase = Phase::Paused;
-                Some((transfer.task, None))
+                Some((transfer, None))
             } else {
                 self.phase = Phase::Interrupted;
-                Some((transfer.task, Some(SavedPhase::Interrupted)))
+                Some((transfer, Some(SavedPhase::Interrupted)))
             }
         } else {
             self.phase = phase;

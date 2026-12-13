@@ -23,6 +23,8 @@ MISSING_CRATE_DOCUMENTS = {
         "opentelemetry", "open-telemetry/opentelemetry-rust", "372ebbc74d4dba71bb9820732f57f7316b4e7a1e", "LICENSE"),
     ("tree-sitter-rust", "0.24.0"): (
         "tree-sitter-rust", "tree-sitter/tree-sitter-rust", "18b0515fca567f5a10aee9978c6d2640e878671a", "LICENSE"),
+    ("tree-sitter-typescript", "0.23.2"): (
+        "tree-sitter-typescript", "tree-sitter/tree-sitter-typescript", "f975a621f4e7f532fe322e13c4f79495e0a7b2e7", "LICENSE"),
     ("tree-sitter-java", "0.23.5"): (
         "tree-sitter-java", "tree-sitter/tree-sitter-java", "94703d5a6bed02b98e438d7cad1136c01a60ba2c", "LICENSE"),
 }

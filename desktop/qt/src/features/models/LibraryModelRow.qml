@@ -8,9 +8,13 @@ ColumnLayout {
     id: row
 
     required property ModelLibrary library
+    required property Answers answers
     required property libraryModel entry
     required property bool separator
     readonly property bool pending: library.pendingProfile === entry.profile
+    readonly property bool active: entry.installed && answers.activeModel === entry.profile
+    readonly property bool activating: answers.pendingModelProfile === entry.profile
+    readonly property int modelIndex: answers.modelProfileIds.indexOf(entry.profile)
     signal discardRequested(libraryModel candidate)
 
     spacing: 4
@@ -62,8 +66,8 @@ ColumnLayout {
                 Accessible.name: qsTr("Updating model")
             }
             ActionButton {
-                visible: !row.pending && text !== ""
-                enabled: row.entry.canAct && row.library.pendingProfile === "" && row.library.catalogFeedback === ""
+                visible: !row.active && !row.pending && text !== ""
+                enabled: row.entry.canAct && !row.activating && row.library.pendingProfile === "" && row.library.catalogFeedback === ""
                 text: row.entry.actionLabel
                 Accessible.name: text + " " + row.entry.label
                 objectName: "model-action-" + row.entry.profile
@@ -76,6 +80,32 @@ ColumnLayout {
                 Accessible.name: text + " " + row.entry.label
                 objectName: "model-discard-" + row.entry.profile
                 onClicked: row.discardRequested(row.entry)
+            }
+            Label {
+                visible: row.active
+                objectName: "model-active-" + row.entry.profile
+                text: qsTr("Active")
+                color: Theme.statusReady
+                font.weight: Font.DemiBold
+            }
+            ActionButton {
+                id: activate
+
+                visible: !row.active && row.entry.installed && row.modelIndex >= 0
+                enabled: row.answers.ready && !row.answers.busy && !row.answers.modelsBusy && row.library.pendingProfile === ""
+                text: qsTr("Use for Answers")
+                objectName: "model-use-for-answers-" + row.entry.profile
+                Accessible.name: (row.activating ? qsTr("Activating the answer model…") : text) + " " + row.entry.label
+                contentItem.opacity: row.activating ? 0 : 1
+                onClicked: row.answers.selectModel(row.modelIndex) // qmllint disable compiler
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 22
+                    height: 22
+                    running: row.activating
+                    visible: running
+                }
             }
         }
     }
@@ -118,8 +148,18 @@ ColumnLayout {
     Label {
         Layout.fillWidth: true
         visible: text !== ""
-        text: row.entry.feedback
+        text: row.active || (row.entry.installed && row.modelIndex >= 0) ? "" : row.entry.feedback
         color: Theme.muted
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+    }
+
+    Label {
+        Layout.fillWidth: true
+        objectName: "model-activation-error-" + row.entry.profile
+        visible: text !== ""
+        text: row.answers.modelFailureProfile === row.entry.profile ? row.answers.modelFeedback : ""
+        color: Theme.danger
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
     }

@@ -673,9 +673,42 @@ paths:
             application/json:
               schema:
                 type: array
+                maxItems: 50
                 items: { $ref: '#/components/schemas/SearchHit' }
         '400':
           description: Invalid search text, retrieval mode or repository and branch scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/answers/readiness:
+    get:
+      operationId: readAnswerReadiness
+      description: First actionable blocker for a local answer, optionally scoped to a configured branch.
+      parameters:
+        - in: query
+          name: repositoryId
+          schema: { type: integer, format: int64 }
+        - in: query
+          name: branch
+          schema: { type: string }
+        - in: query
+          name: includeSearchableRepositories
+          description: Return configured GitHub branches with searchable local code.
+          schema: { type: boolean }
+        - in: query
+          name: includeSourceFreshness
+          description: Return retained code snapshots and refresh status for the requested scope.
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Current answer readiness
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnswerReadiness' }
+        '400':
+          description: Invalid repository and branch scope
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -774,6 +807,60 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '503':
           description: Public source unavailable or indexing failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /v1/benchmarks/corpus/preparations:
+    post:
+      operationId: startBenchmarkPreparation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BenchmarkReference' }
+      responses:
+        '202':
+          description: Preparation accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BenchmarkPreparation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        default:
+          description: Preparation could not start
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /v1/benchmarks/corpus/preparations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: readBenchmarkPreparation
+      responses:
+        '200':
+          description: Current or terminal preparation state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BenchmarkPreparation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        default:
+          description: Preparation state unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    delete:
+      operationId: cancelBenchmarkPreparation
+      responses:
+        '200':
+          description: Current state after requesting cancellation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BenchmarkPreparation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        default:
+          description: Cancellation unavailable
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -888,6 +975,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Problem' }
   /v1/answers/{requestId}:
+    get:
+      operationId: readAnswerProgress
+      summary: Read the current phase of an in-flight answer
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Active answer phase
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnswerProgress' }
+        '400': { $ref: '#/components/responses/InvalidInferenceControl' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/InferenceTargetNotFound' }
     delete:
       operationId: cancelAnswer
       parameters:
@@ -975,6 +1079,24 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/answer-history/resume:
+    post:
+      operationId: resolveAnswerHistoryScope
+      description: Resolve an original query scope against local sources without running a question.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnswerHistoryScope' }
+      responses:
+        '200':
+          description: Whether the original source can be reused and the configured branch alternatives.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnswerHistoryResumeScope' }
+        '400': { $ref: '#/components/responses/InvalidAnswerHistoryInput' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /v1/answer-history/settings:
     get:
@@ -2104,6 +2226,9 @@ components:
           type: string
           enum: [recommendedAnswer, alternativeAnswer, optionalEmbedding]
           description: Eligibility and default role in the guided local inference setup.
+        preferredForSetup:
+          type: boolean
+          description: Default answer profile for this machine. Reuses installed compatible weights when available.
         deletionBlock: { type: string }
         state: { type: string, enum: [notInstalled, installing, pausing, paused, interrupted, installed, failed] }
         installationStage:
@@ -2177,6 +2302,15 @@ components:
           properties:
             removedVectors: { type: integer, format: int64, minimum: 0 }
             removedBytes: { type: integer, format: int64, minimum: 0 }
+    BenchmarkPreparation:
+      type: object
+      required: [id, state, canUseBm25]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [preparing, cancelling, ready, failed, cancelled] }
+        progress: { $ref: '#/components/schemas/RetrievalProgress' }
+        problem: { $ref: '#/components/schemas/Problem' }
+        canUseBm25: { type: boolean }
     RetrievalProgress:
       type: object
       required: [state, dimensions, indexed, total]
@@ -2391,22 +2525,22 @@ components:
       properties:
         rankOffset: { type: integer, minimum: 1 }
         denseWeight: { type: number, format: double, minimum: 0, exclusiveMinimum: true }
-        lexicalCandidates: { type: integer, minimum: 0, maximum: 20 }
-        denseCandidates: { type: integer, minimum: 0, maximum: 20 }
+        lexicalCandidates: { type: integer, minimum: 0, maximum: 50 }
+        denseCandidates: { type: integer, minimum: 0, maximum: 50 }
         candidates:
           type: array
-          maxItems: 40
+          maxItems: 100
           items: { $ref: '#/components/schemas/FusionCandidate' }
     FusionCandidate:
       type: object
       additionalProperties: false
       required: [score, scoreRank, lexicalPromoted]
       properties:
-        lexicalRank: { type: integer, minimum: 1, maximum: 20 }
-        denseRank: { type: integer, minimum: 1, maximum: 20 }
+        lexicalRank: { type: integer, minimum: 1, maximum: 50 }
+        denseRank: { type: integer, minimum: 1, maximum: 50 }
         score: { type: number, format: double, minimum: 0, description: Sum of reciprocal-rank contributions. }
-        scoreRank: { type: integer, minimum: 1, maximum: 40, description: Rank after sorting by score and before lexical promotion. }
-        finalRank: { type: integer, minimum: 1, maximum: 20, description: Rank in the fusion output. Absent when excluded by the top-20 cutoff. }
+        scoreRank: { type: integer, minimum: 1, maximum: 100, description: Rank after sorting by score and before lexical promotion. }
+        finalRank: { type: integer, minimum: 1, maximum: 50, description: Rank in the fusion output. Absent when excluded by the fusion cutoff. }
         lexicalPromoted: { type: boolean }
     InferenceTiming:
       type: object
@@ -2507,6 +2641,10 @@ components:
           type: boolean
           default: false
           description: Include transient completion context for a verified answer or a review of the evidence used to decide to withhold an answer.
+        reviewEvidence:
+          type: boolean
+          default: false
+          description: Experimental review of ordinary current-code answers against their cited passages. A rejected or empty draft may be retried once within the answer budget.
         inspectPipeline:
           type: boolean
           default: false
@@ -2584,6 +2722,63 @@ components:
       properties:
         id: { type: string }
         label: { type: string }
+    AnswerProgress:
+      type: object
+      required: [phase]
+      properties:
+        phase: { type: string, enum: [preparing, searching, generating, verifying] }
+    AnswerReadiness:
+      type: object
+      additionalProperties: false
+      required: [canAsk, waiting]
+      properties:
+        canAsk: { type: boolean }
+        waiting: { type: boolean }
+        action:
+          type: string
+          enum: [connectGitHub, addRepository, openRepository, chooseModel, manageModels, chooseSources]
+        message: { type: string }
+        repository:
+          $ref: '#/components/schemas/AnswerReadinessRepository'
+        searchableRepositories:
+          type: array
+          items: { $ref: '#/components/schemas/AnswerReadinessRepository' }
+        sourceFreshness: { $ref: '#/components/schemas/AnswerSourceFreshness' }
+        detail: { type: string }
+        filesStaged: { type: integer, format: int64, minimum: 0 }
+        downloadProgress: { type: number, format: double, minimum: 0, maximum: 1 }
+    AnswerReadinessRepository:
+      type: object
+      additionalProperties: false
+      required: [id, name, branch]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        branch: { type: string }
+    AnswerSourceFreshness:
+      type: object
+      required: [sources, updating, needsAttention]
+      properties:
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/AnswerSourceStatus' }
+        updating: { type: integer, minimum: 0 }
+        needsAttention: { type: integer, minimum: 0 }
+    AnswerSourceStatus:
+      type: object
+      required: [repository, state, canRetry]
+      properties:
+        repository: { $ref: '#/components/schemas/AnswerReadinessRepository' }
+        state:
+          type: string
+          enum: [preparing, ready, refreshing, waiting, failed, unavailable, empty]
+        canRetry: { type: boolean }
+        commit:
+          type: string
+          pattern: '^[0-9a-f]{40}$'
+          description: Published snapshot available to Answers.
+        publishedAtMs: { type: integer, format: int64, minimum: 0 }
+        stagedFiles: { type: integer, minimum: 0 }
     GenerationModels:
       type: object
       required: [profiles]
@@ -2610,6 +2805,13 @@ components:
           description: GitHub permalink to the verified quote at its immutable revision, with a fragment for the inclusive quoted lines. Omitted if the source URL or the quoted occurrence cannot be resolved.
         comparison: { $ref: '#/components/schemas/HistoryCitation' }
         workflowRun: { $ref: '#/components/schemas/WorkflowRunCitation' }
+        graph:
+          type: object
+          required: [root, profile, hit]
+          properties:
+            root: { type: string }
+            profile: { type: string }
+            hit: { $ref: '#/components/schemas/GitHubGraphHit' }
     WorkflowRunCitation:
       type: object
       required: [repositoryId, workflowId, runId, attempt, runUrl, reportedHead, commitProvenance]
@@ -2684,6 +2886,15 @@ components:
         historyCommit: { type: string, pattern: '^[a-fA-F0-9]{40}$' }
         actionsRunId: { type: integer, format: int64, minimum: 1 }
         actionsRunAttempt: { type: integer, minimum: 1, maximum: 4294967295 }
+    AnswerHistoryResumeScope:
+      type: object
+      required: [available, alternatives]
+      properties:
+        available: { type: boolean }
+        repository: { $ref: '#/components/schemas/AnswerReadinessRepository' }
+        alternatives:
+          type: array
+          items: { $ref: '#/components/schemas/AnswerReadinessRepository' }
     LocalAnswer:
       type: object
       required: [outcome, model, mode, citations]
@@ -2698,11 +2909,34 @@ components:
         mode: { type: string, enum: [bm25, semantic, hybrid, selected] }
         text: { type: string }
         modelContext: { $ref: '#/components/schemas/AnswerModelContext' }
+        inspectionFailure:
+          $ref: '#/components/schemas/AnswerInspectionFailure'
         evidenceReview: { $ref: '#/components/schemas/AnswerEvidenceReview' }
         citations:
           type: array
           maxItems: 5
           items: { $ref: '#/components/schemas/Citation' }
+    AnswerInspectionFailure:
+      type: object
+      description: Stage identified by the backend when an inspected answer was withheld.
+      required: [stage]
+      properties:
+        stage:
+          type: string
+          enum: [retrieval, context, generation, verification]
+        proposedCitations:
+          type: array
+          items: { $ref: '#/components/schemas/AnswerInspectionCitation' }
+    AnswerInspectionCitation:
+      type: object
+      required: [passage, quote]
+      properties:
+        passage: { type: integer }
+        quote: { type: string, description: Proposed quote or text reopened from the proposed range. Empty if the range could not be reopened. }
+        startLine: { type: integer, format: int64, description: Line number proposed by the model. }
+        endLine: { type: integer, format: int64, description: Line number proposed by the model. }
+        reference: { type: string, description: 'Source associated with this model input slot, when captured.' }
+        excerpt: { type: string, description: Bounded excerpt from the captured source. }
     AnswerEvidenceReview:
       type: object
       additionalProperties: false
@@ -2736,6 +2970,54 @@ components:
         fallback: { type: string }
         completionInput: { type: string, description: Exact user message of the ordinary completion. }
         draft: { $ref: '#/components/schemas/AnswerPipelineDraft' }
+        proof: { $ref: '#/components/schemas/AnswerProofTrace' }
+    AnswerProofTrace:
+      type: object
+      additionalProperties: false
+      description: Transient passage generation and citation checks captured by Inspect Pipeline.
+      required: [initial, publication]
+      properties:
+        initial: { $ref: '#/components/schemas/AnswerProofAttempt' }
+        repair: { $ref: '#/components/schemas/AnswerProofAttempt' }
+        publication: { type: string, enum: [published, withheld] }
+    AnswerProofAttempt:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [verified, rejected, noUsablePrompt, contextLimit, deadline, workerUnavailable, workerBusy, invalidOutput]
+        completionInput: { type: string }
+        draft: { $ref: '#/components/schemas/AnswerPipelineDraft' }
+        proposedLineCitations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [passage, startLine, endLine]
+            properties:
+              passage: { type: integer }
+              startLine: { type: integer, format: int64 }
+              endLine: { type: integer, format: int64 }
+        findingReview:
+          type: object
+          additionalProperties: false
+          required: [candidate, supported, complete]
+          properties:
+            candidate: { $ref: '#/components/schemas/AnswerPipelineDraft' }
+            supported: { type: boolean }
+            complete: { type: boolean }
+            extraError: { type: boolean, nullable: true }
+            facts:
+              type: array
+              items:
+                type: object
+                required: [fact, status, evidence]
+                properties:
+                  fact: { type: string }
+                  status: { type: string, enum: [supported, missing, contradicted, unproven] }
+                  evidence: { type: integer, minimum: 0, description: 'One-based index into candidate citations, zero for no evidence.' }
     AnswerQueryEmbedding:
       type: object
       additionalProperties: false
@@ -2750,7 +3032,7 @@ components:
           items: { type: number, format: float }
         nearest:
           type: array
-          maxItems: 20
+          maxItems: 50
           items: { $ref: '#/components/schemas/AnswerVectorMatch' }
         reformulation: { $ref: '#/components/schemas/AnswerEmbeddingInput' }
     AnswerEmbeddingInput:
@@ -2764,7 +3046,7 @@ components:
           items: { type: number, format: float }
         nearest:
           type: array
-          maxItems: 20
+          maxItems: 50
           items: { $ref: '#/components/schemas/AnswerVectorMatch' }
     AnswerVectorMatch:
       type: object

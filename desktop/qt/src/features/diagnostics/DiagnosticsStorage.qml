@@ -8,12 +8,6 @@ ColumnLayout {
     required property Diagnostics diagnostics
     spacing: Theme.gap
 
-    Label {
-        visible: !storage.diagnostics.ready
-        text: qsTr("Storage Unavailable")
-        color: Theme.muted
-    }
-
     SurfaceGroup {
         Layout.fillWidth: true
         visible: storage.diagnostics.ready

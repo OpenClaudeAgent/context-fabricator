@@ -16,8 +16,11 @@ QJsonDocument resource(const QString &name) {
 }
 
 BenchmarkCase question(const QJsonObject &item) {
-    return {item.value("query").toString(), item.value("expected").toString(),
-            item.value("source").toString()};
+    return {item.value("query").toString(),
+            item.value("expected").toString(),
+            item.value("source").toString(),
+            {},
+            item.value("title").toString()};
 }
 
 QList<BenchmarkSuite> corpora(const QJsonArray &references) {

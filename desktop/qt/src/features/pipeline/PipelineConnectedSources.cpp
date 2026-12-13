@@ -16,13 +16,13 @@ QString connectedKey(const openapi::GitHubActions &snapshot, const openapi::GitH
         .arg(run.getAttempt());
 }
 
-QString workflowTitle(const openapi::GitHubActions &snapshot, const openapi::GitHubActionRun &run) {
+QString workflowName(const openapi::GitHubActions &snapshot, const openapi::GitHubActionRun &run) {
     for (const auto &workflow : snapshot.getWorkflows()) {
         if (workflow.getId() == run.getWorkflowId()) {
-            return snapshot.getRepository() + QStringLiteral(" · ") + workflow.getName();
+            return workflow.getName();
         }
     }
-    return snapshot.getRepository();
+    return snapshot.getBranch();
 }
 
 QString workflowDate(const openapi::GitHubActions &snapshot, const openapi::GitHubActionRun &run) {
@@ -37,8 +37,11 @@ QList<BenchmarkWorkflowRow> BenchmarkSources::connectedWorkflows() const {
     for (const auto &snapshot : connected_) {
         for (const auto &run : snapshot.getRuns()) {
             const auto id = connectedKey(snapshot, run);
-            rows.append({id, workflowTitle(snapshot, run), workflowDate(snapshot, run),
-                         !inactive_.contains(id), false});
+            const auto workflow = workflowName(snapshot, run);
+            rows.append({id, snapshot.getRepository() + QStringLiteral(" · ") + workflow,
+                         snapshot.getRepository(), workflow,
+                         QStringLiteral("%1 / %2").arg(run.getId()).arg(run.getAttempt()),
+                         run.getHeadSha(), !inactive_.contains(id), false});
         }
     }
     return rows;
@@ -70,7 +73,8 @@ QList<BenchmarkSuite> BenchmarkSources::connectedSuites() const {
             scope.setActionsRunId(run.getId());
             scope.setActionsRunAttempt(run.getAttempt());
             suites.append({.id = id,
-                           .title = workflowTitle(snapshot, run) + QStringLiteral(" · ") +
+                           .title = snapshot.getRepository() + QStringLiteral(" · ") +
+                                    workflowName(snapshot, run) + QStringLiteral(" · ") +
                                     workflowDate(snapshot, run),
                            .questions = {},
                            .ready = true,

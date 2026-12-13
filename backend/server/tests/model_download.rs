@@ -117,6 +117,16 @@ async fn read_request(socket: &mut TcpStream) -> std::io::Result<String> {
 #[tokio::test]
 async fn stop_and_restart_resume_a_staged_file_with_durable_accounting()
 -> Result<(), Box<dyn Error>> {
+    verify_stop_and_restart(false).await
+}
+
+#[tokio::test]
+async fn dropping_the_shutdown_waiter_still_interrupts_the_download() -> Result<(), Box<dyn Error>>
+{
+    verify_stop_and_restart(true).await
+}
+
+async fn verify_stop_and_restart(drop_waiter: bool) -> Result<(), Box<dyn Error>> {
     use ctxfab_server::application::model_management::DownloadJobStore;
 
     let directory = tempfile::tempdir()?;
@@ -164,7 +174,23 @@ async fn stop_and_restart_resume_a_staged_file_with_durable_accounting()
     );
     let operation = running.operation_id.ok_or("operation ID")?;
     assert_eq!(store.traffic(BUCKET)?.pending, 1);
-    first.stop().await;
+    if drop_waiter {
+        // Poll shutdown once, then drop the caller while the shutdown task owns the cleanup.
+        tokio::select! {
+            biased;
+            () = first.stop() => {},
+            () = std::future::ready(()) => {},
+        }
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while store.traffic(BUCKET)?.pending != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, Box<dyn Error>>(())
+        })
+        .await??;
+    } else {
+        first.stop().await;
+    }
     let interrupted = first.snapshot().await?.remove(0);
     assert_eq!(interrupted.state, State::Interrupted);
     assert_eq!(interrupted.installation_stage, None);

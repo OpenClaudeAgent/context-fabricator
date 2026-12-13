@@ -66,20 +66,6 @@ SurfaceDialog {
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
-                RowLayout {
-                    visible: dialog.browser.busy && dialog.browser.access === GitHubGraphBrowser.Unknown
-
-                    BusyIndicator {
-                        Layout.preferredHeight: 24
-                        Layout.preferredWidth: 24
-                        running: parent.visible
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Loading code graph…")
-                        wrapMode: Text.WordWrap
-                    }
-                }
                 Label {
                     Layout.fillWidth: true
                     visible: text.length > 0
@@ -88,6 +74,7 @@ SurfaceDialog {
                     wrapMode: Text.WordWrap
                 }
                 ActionButton {
+                    Layout.alignment: Qt.AlignRight
                     objectName: "githubGraphRefreshSource"
                     text: qsTr("Refresh Source")
                     visible: dialog.browser.access === GitHubGraphBrowser.Available
@@ -161,11 +148,12 @@ SurfaceDialog {
                         occurrence: modelData
                     }
                 }
-                Label {
+                PanelState {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 96
                     visible: dialog.browser.searchedSymbol.length > 0 && dialog.browser.hits.length === 0
-                    text: qsTr("No matching symbol in this source root.")
-                    wrapMode: Text.WordWrap
+                    loading: dialog.browser.busy
+                    message: loading ? qsTr("Loading code graph…") : qsTr("No matching symbol in this source root.")
                 }
                 Label {
                     Layout.fillWidth: true
@@ -175,6 +163,13 @@ SurfaceDialog {
                 }
             }
         }
+    }
+
+    PanelState {
+        anchors.fill: parent
+        visible: dialog.browser.busy && dialog.browser.access === GitHubGraphBrowser.Unknown
+        loading: visible
+        message: qsTr("Loading code graph…")
     }
 
     function coverageMessage(): string {

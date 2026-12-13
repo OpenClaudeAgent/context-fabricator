@@ -13,7 +13,10 @@ using ctxfab::test::Response;
 constexpr auto Corpus = "/v1/benchmarks/corpus";
 constexpr auto Downloads = "/v1/benchmarks/actions/downloads";
 constexpr auto Recorded = "/v1/benchmarks/actions";
-constexpr auto Embeddings = "/v1/benchmarks/corpus/embeddings";
+constexpr auto Preparations = "/v1/benchmarks/corpus/preparations";
+constexpr auto Preparation =
+    "/v1/benchmarks/corpus/preparations/a6bfe66b-ac04-4265-b756-a2f907310b12";
+constexpr auto PreparationId = "a6bfe66b-ac04-4265-b756-a2f907310b12";
 constexpr auto BenchmarkAnswers = "/v1/benchmarks/answers";
 constexpr auto Answers = "/v1/answers";
 
@@ -29,8 +32,19 @@ QJsonObject stored(const ctxfab::openapi::BenchmarkReference &pin, bool active =
     return result;
 }
 
-Response progress(const char *state, int indexed) {
-    return {{{"state", state}, {"dimensions", 16}, {"indexed", indexed}, {"total", 8}}};
+Response preparation(const char *state, int indexed = -1, const char *code = nullptr,
+                     bool canUseBm25 = false) {
+    QJsonObject body{{"id", PreparationId}, {"state", state}, {"canUseBm25", canUseBm25}};
+    if (indexed >= 0) {
+        body.insert("progress", QJsonObject{{"state", indexed == 8 ? "ready" : "incomplete"},
+                                            {"dimensions", 16},
+                                            {"indexed", indexed},
+                                            {"total", 8}});
+    }
+    if (code) {
+        body.insert("problem", QJsonObject{{"code", code}, {"message", "Preparation failed"}});
+    }
+    return {body};
 }
 
 Response answer(const char *mode = "bm25", const char *outcome = "answered") {
@@ -178,7 +192,7 @@ class PipelineTests : public QObject {
                                          {"draft", QJsonObject{{"answer", "Fixture draft"},
                                                                {"citations", QJsonArray{}}}}}}});
         fixture.api.replies[route("POST", Answers)] = {inspected};
-        fixture.inspector.ask("How is the branch indexed?", -1);
+        fixture.inspector.ask("How is the branch indexed?");
         QTRY_VERIFY(fixture.inspector.result().present());
         QCOMPARE(fixture.inspector.inspectedQuestion(),
                  QStringLiteral("How is the branch indexed?"));
@@ -196,19 +210,84 @@ class PipelineTests : public QObject {
         QVERIFY(fixture.inspector.stageText(-1).isEmpty());
     }
 
+    void preparesHybridAgainstRust() {
+        const auto external = qEnvironmentVariable("CTXFAB_PREPARATION_TEST_ENDPOINT");
+        const auto revision = qEnvironmentVariable("CTXFAB_PREPARATION_TEST_REVISION");
+        const auto scenario = qEnvironmentVariable("CTXFAB_PREPARATION_TEST_SCENARIO");
+        if (external.isEmpty() || revision.isEmpty()) {
+            QSKIP("Rust benchmark fixture is not running");
+        }
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        QSettings settings{profile.filePath("settings.ini"), QSettings::IniFormat};
+        ctxfab::BackendSupervisor backend{
+            {.executable = {}, .directory = profile.path(), .externalEndpoint = external}};
+        ctxfab::PipelineInspector inspector{backend, settings};
+
+        backend.start();
+        QTRY_VERIFY(backend.session());
+        inspector.open();
+        QTRY_VERIFY(!inspector.sources()->busy());
+        QFile file(profile.filePath("fixture.json"));
+        const QJsonObject reference{{"repository", "fixture/alpha"}, {"revision", revision}};
+        const QJsonArray questions{
+            QJsonObject{{"title", "Wait delay"}, {"query", "How long does Driftmarker wait?"}}};
+        QVERIFY(writeSuite(file, {{"reference", reference}, {"questions", questions}}));
+        inspector.importSuite(QUrl::fromLocalFile(file.fileName()));
+        QTRY_VERIFY(inspector.sourceReady());
+        inspector.setHybrid(true);
+
+        bool observedPartialProgress = false;
+        connect(&inspector, &ctxfab::PipelineInspector::changed, &inspector, [&] {
+            observedPartialProgress |= inspector.preparing() && inspector.indexed() > 0 &&
+                                       inspector.indexed() < inspector.indexTotal();
+        });
+        inspector.runQuestion(0);
+        QVERIFY(inspector.preparing());
+        if (scenario == QStringLiteral("cancelled")) {
+            QTRY_VERIFY(inspector.indexTotal() > 0);
+            inspector.stop();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector.busy(), 20000);
+        if (scenario == QStringLiteral("cancelled")) {
+            QCOMPARE(inspector.finishedCount(), 0);
+            QCOMPARE(inspector.feedback(), QStringLiteral("Benchmark stopped."));
+            QVERIFY(inspector.indexed() <
+                    qEnvironmentVariableIntValue("CTXFAB_PREPARATION_TEST_TOTAL"));
+            qInfo("Qt cancelled: no question executed");
+        } else if (scenario == QStringLiteral("disabled")) {
+            QVERIFY(inspector.hybridProblem());
+            QCOMPARE(inspector.finishedCount(), 0);
+            QVERIFY2(inspector.feedback().contains("disabled"), qPrintable(inspector.feedback()));
+            qInfo("Qt disabled: %s", qPrintable(inspector.feedback()));
+        } else {
+            QVERIFY2(observedPartialProgress, qPrintable(inspector.feedback()));
+            QCOMPARE(inspector.finishedCount(), 1);
+            QCOMPARE(inspector.indexed(),
+                     qEnvironmentVariableIntValue("CTXFAB_PREPARATION_TEST_TOTAL"));
+            inspector.inspectResult(0);
+            QVERIFY(inspector.result().present());
+            qInfo("Qt ready: %lld passages indexed, question executed",
+                  static_cast<long long>(inspector.indexed()));
+        }
+    }
+
     void indexesHybridBeforeSendingQuestion() {
         Fixture fixture;
         fixture.open({stored(*fixture.catalog.corpora.first().reference)});
         fixture.inspector.selectDefaultBenchmark();
-        fixture.api.replies[route("POST", Embeddings)] = {problem("embedding_busy", "Worker busy"),
-                                                          progress("incomplete", 4),
-                                                          progress("ready", 8)};
+        fixture.api.replies[route("POST", Preparations)] = {preparation("preparing")};
+        fixture.api.replies[route("GET", Preparation)] = {preparation("preparing", 4),
+                                                          preparation("ready", 8)};
         fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer("hybrid")};
         fixture.inspector.runQuestion(0);
+        QTRY_COMPARE(fixture.inspector.indexed(), 4);
+        QVERIFY(fixture.inspector.preparing());
+        QCOMPARE(fixture.api.requests.count(BenchmarkAnswers), 0);
         QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
         QTRY_VERIFY(!fixture.inspector.busy());
         QCOMPARE(fixture.api.requests.mid(2),
-                 (QList<QByteArray>{Embeddings, Embeddings, Embeddings, BenchmarkAnswers}));
+                 (QList<QByteArray>{Preparations, Preparation, Preparation, BenchmarkAnswers}));
         const auto request = fixture.api.requestBodies.value(route("POST", BenchmarkAnswers));
         QCOMPARE(request.value("retrieval").toString(), QStringLiteral("hybrid"));
         QCOMPARE(request.value("reference").toObject(),
@@ -219,20 +298,20 @@ class PipelineTests : public QObject {
     }
 
     void exposesHybridFailureAndPermitsExplicitBm25Retry_data() {
-        QTest::addColumn<bool>("rejectedRequest");
+        QTest::addColumn<bool>("unavailable");
         QTest::newRow("unconfigured-index") << false;
         QTest::newRow("unavailable-runtime") << true;
     }
 
     void exposesHybridFailureAndPermitsExplicitBm25Retry() {
-        QFETCH(bool, rejectedRequest);
+        QFETCH(bool, unavailable);
         Fixture fixture;
         fixture.open({stored(*fixture.catalog.corpora.first().reference)});
         fixture.inspector.selectDefaultBenchmark();
-        const auto unavailable = rejectedRequest ? problem("embedding_runtime_unavailable",
-                                                           "Embedding runtime unavailable")
-                                                 : progress("notConfigured", 0);
-        fixture.api.replies[route("POST", Embeddings)] = {unavailable};
+        fixture.api.replies[route("POST", Preparations)] = {preparation("preparing")};
+        fixture.api.replies[route("GET", Preparation)] = {preparation(
+            "failed", -1,
+            unavailable ? "embedding_runtime_unavailable" : "embedding_not_configured", true)};
         fixture.inspector.runQuestion(0);
         QTRY_VERIFY(fixture.inspector.hybridProblem());
         QVERIFY(!fixture.inspector.busy());
@@ -244,7 +323,7 @@ class PipelineTests : public QObject {
         QCOMPARE(
             fixture.api.requestBodies.value(route("POST", BenchmarkAnswers)).value("retrieval"),
             QJsonValue("bm25"));
-        QCOMPARE(fixture.api.requests.count(Embeddings), 1);
+        QCOMPARE(fixture.api.requests.count(Preparations), 1);
     }
 
     void reportsErrorsAndAbstentionsWithoutAbortingSuite() {
@@ -272,22 +351,25 @@ class PipelineTests : public QObject {
         const auto pin = *fixture.catalog.corpora.first().reference;
         fixture.open({}, {download(pin)});
         auto *sources = fixture.inspector.sources();
-        const auto workflow = sources->workflows().constFirst();
+        const auto workflow = sources->downloadedWorkflows().constFirst();
         QVERIFY(workflow.active);
         QVERIFY(workflow.downloaded);
+        QCOMPARE(workflow.runAttempt, QStringLiteral("9007199254740993 / 2"));
+        QVERIFY(sources->recordedWorkflows().isEmpty());
         QVERIFY(!sources->loadedCaptures());
         QCOMPARE(fixture.api.requests, (QList<QByteArray>{Corpus, Downloads}));
         const auto workflowId = workflow.key;
         sources->setWorkflowActive(workflowId, false);
-        QVERIFY(!sources->workflows().constFirst().active);
+        QVERIFY(!sources->downloadedWorkflows().constFirst().active);
         ctxfab::PipelineInspector reopened(fixture.backend, fixture.settings);
         reopened.open();
-        QTRY_VERIFY(!reopened.sources()->workflows().isEmpty());
-        QVERIFY(!reopened.sources()->workflows().constFirst().active);
+        QTRY_VERIFY(!reopened.sources()->downloadedWorkflows().isEmpty());
+        QVERIFY(!reopened.sources()->downloadedWorkflows().constFirst().active);
         sources->setWorkflowActive(workflowId, true);
         fixture.inspector.selectSuite(static_cast<int>(fixture.inspector.suites().size() - 1));
         QVERIFY(fixture.inspector.sourceReady());
         QVERIFY(fixture.inspector.rows().size() >= 3);
+        QCOMPARE(fixture.inspector.selectedSearchScope(), -1);
         fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer("selected")};
         fixture.inspector.runQuestion(0);
         QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
@@ -315,6 +397,10 @@ class PipelineTests : public QObject {
         fixture.inspector.selectDefaultBenchmark();
         QVERIFY(fixture.inspector.sourceReady());
         QTRY_VERIFY(!fixture.inspector.rows().isEmpty());
+        QVERIFY(fixture.inspector.sources()->downloadedWorkflows().isEmpty());
+        QVERIFY(!fixture.inspector.sources()->recordedWorkflows().isEmpty());
+        QCOMPARE(fixture.inspector.selectedSearchScope(), -1);
+        QVERIFY(!fixture.inspector.searchScopes().contains("Bundled Runs"));
         fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer("selected")};
         fixture.inspector.runQuestion(0);
         QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
@@ -327,6 +413,78 @@ class PipelineTests : public QObject {
         reopened.open();
         QTRY_VERIFY(reopened.sources()->loadedCaptures());
         QCOMPARE(fixture.api.requests.count(Recorded), 2);
+    }
+
+    void retainsThePickedAttemptWhenBundledRowsChange() {
+        Fixture fixture;
+        fixture.open();
+        auto *sources = fixture.inspector.sources();
+        QJsonArray captures;
+        QSet<QString> seen;
+        for (const auto &row : fixture.catalog.captures) {
+            const auto &action = *row.action;
+            const auto key = ctxfab::BenchmarkCatalog::key(action);
+            if (seen.contains(key)) {
+                continue;
+            }
+            seen.insert(key);
+            ctxfab::openapi::BenchmarkReference pin;
+            pin.setRepository(action.getRepository());
+            pin.setRevision(QString(40, 'a'));
+            captures.append(download(pin, action.getRunId(), action.getAttempt())
+                                .value("snapshots")
+                                .toArray()
+                                .first());
+            if (captures.size() == 3) {
+                break;
+            }
+        }
+        QCOMPARE(captures.size(), 3);
+        fixture.api.replies[route("GET", Recorded)] = {list(captures)};
+        sources->loadRecordedCaptures();
+        QTRY_VERIFY(sources->loadedCaptures());
+        const auto workflows = sources->recordedWorkflows();
+        QCOMPARE(workflows.size(), 3);
+        const auto &first = *fixture.catalog.captures.first().action;
+        const auto firstKey = ctxfab::BenchmarkCatalog::key(first);
+        const auto second = std::ranges::find_if(fixture.catalog.captures, [&](const auto &row) {
+            return ctxfab::BenchmarkCatalog::key(*row.action) != firstKey;
+        });
+        QVERIFY(second != fixture.catalog.captures.end());
+        const auto secondKey = ctxfab::BenchmarkCatalog::key(*second->action);
+        const auto third =
+            std::find_if(second, fixture.catalog.captures.end(), [&](const auto &row) {
+                return ctxfab::BenchmarkCatalog::key(*row.action) != secondKey;
+            });
+        QVERIFY(third != fixture.catalog.captures.end());
+        const auto picked = std::prev(third);
+        const auto questions = fixture.inspector.questions();
+        const auto row =
+            std::ranges::find(questions, picked->query, &ctxfab::PipelineQuestionRow::query);
+        QVERIFY(row != questions.end());
+        fixture.inspector.selectQuestion(row->suite, row->index);
+        sources->setWorkflowActive(workflows.at(0).key, false);
+        QVERIFY(fixture.inspector.canAsk());
+        fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer("selected")};
+        fixture.inspector.ask(picked->query);
+        QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
+        const auto action = fixture.api.requestBodies.value(route("POST", BenchmarkAnswers))
+                                .value("action")
+                                .toObject();
+        QCOMPARE(action.value("repository").toString(), picked->action->getRepository());
+        QCOMPARE(action.value("runId").toInteger(), picked->action->getRunId());
+        QCOMPARE(action.value("attempt").toInt(), picked->action->getAttempt());
+
+        sources->setWorkflowActive(workflows.at(1).key, false);
+        QVERIFY(fixture.inspector.selectedQuestionUnavailable());
+        QVERIFY(!fixture.inspector.canAsk());
+        fixture.inspector.ask(picked->query);
+        QVERIFY(!fixture.inspector.busy());
+        QCOMPARE(fixture.api.requests.count(BenchmarkAnswers), 1);
+        sources->setWorkflowActive(workflows.at(2).key, false);
+        QVERIFY(!fixture.inspector.canAsk());
+        sources->setWorkflowActive(workflows.at(1).key, true);
+        QVERIFY(fixture.inspector.canAsk());
     }
 
     void inspectsConnectedWorkflowWithCoreAnswerRoute() {
@@ -358,7 +516,7 @@ class PipelineTests : public QObject {
         QTRY_COMPARE(fixture.inspector.sources()->connectedWorkflows().size(), 1);
         fixture.inspector.selectSuite(static_cast<int>(fixture.inspector.suites().size() - 1));
         fixture.api.replies[route("POST", Answers)] = {answer("selected")};
-        fixture.inspector.ask("Why did this workflow run?", -1);
+        fixture.inspector.ask("Why did this workflow run?");
         QTRY_VERIFY(fixture.inspector.result().present());
         const auto request = fixture.api.requestBodies.value(route("POST", Answers));
         QCOMPARE(request.value("repositoryId").toInteger(), 88);
@@ -382,7 +540,52 @@ class PipelineTests : public QObject {
         QTRY_VERIFY(!fixture.inspector.sources()->busy());
         QCOMPARE(fixture.api.requests.count(Downloads), 1 + fixture.catalog.corpora.size());
         QVERIFY(!fixture.inspector.sources()->feedback().isEmpty());
-        QVERIFY(fixture.inspector.sources()->workflows().isEmpty());
+        QVERIFY(fixture.inspector.sources()->downloadedWorkflows().isEmpty());
+    }
+
+    void continuesAnswerWhenTheBackendRejectsCancellation() {
+        Fixture fixture;
+        fixture.open({stored(*fixture.catalog.corpora.first().reference)});
+        fixture.inspector.selectDefaultBenchmark();
+        fixture.inspector.setHybrid(false);
+        auto pending = answer();
+        pending.delayMs = 900;
+        fixture.api.replies[route("POST", BenchmarkAnswers)] = {pending};
+        fixture.api.replies[route("DELETE", "/v1/answers/*")] = {
+            problem("answer_request_not_found", "Cancellation could not be confirmed")};
+        fixture.inspector.runQuestion(0);
+        QTRY_COMPARE(fixture.api.requests.count(BenchmarkAnswers), 1);
+        fixture.inspector.stop();
+        QTRY_VERIFY(!fixture.inspector.stopping());
+        QVERIFY(fixture.inspector.busy());
+        QVERIFY(fixture.inspector.feedback().contains("Cancellation could not be confirmed"));
+        QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
+        QTRY_VERIFY(!fixture.inspector.busy());
+        fixture.inspector.inspectResult(0);
+        QVERIFY(fixture.inspector.result().present());
+    }
+
+    void keepsTheAnswerThatFinishesBeforeTheStopAcknowledgement() {
+        Fixture fixture;
+        fixture.open({stored(*fixture.catalog.corpora.first().reference)});
+        fixture.inspector.selectDefaultBenchmark();
+        fixture.inspector.setHybrid(false);
+        auto pending = answer();
+        pending.delayMs = 600;
+        fixture.api.replies[route("POST", BenchmarkAnswers)] = {pending};
+        Response delayedStop{{{"requestId", PreparationId}, {"status", "cancelled"}}};
+        delayedStop.delayMs = 1200;
+        fixture.api.replies[route("DELETE", "/v1/answers/*")] = {delayedStop};
+
+        fixture.inspector.runAll();
+        QTRY_COMPARE(fixture.api.requests.count(BenchmarkAnswers), 1);
+        fixture.inspector.stop();
+        QVERIFY(fixture.inspector.stopping());
+        QTRY_VERIFY(!fixture.inspector.busy());
+        QCOMPARE(fixture.inspector.finishedCount(), 1);
+        QCOMPARE(fixture.api.requests.count(BenchmarkAnswers), 1);
+        fixture.inspector.inspectResult(0);
+        QVERIFY(fixture.inspector.result().present());
     }
 
     void stopsInFlightAnswerAndDoesNotSubmitRemainder() {
@@ -459,7 +662,7 @@ class PipelineTests : public QObject {
         sources->downloadActions(savedKey);
         QTRY_VERIFY(!sources->busy());
         QCOMPARE(fixture.api.requestBodies.value(route("POST", Downloads)), saved.asJsonObject());
-        QCOMPARE(sources->workflows().size(), 1);
+        QCOMPARE(sources->downloadedWorkflows().size(), 1);
         QVERIFY(sources->corpora().last().hasActions);
         QCOMPARE(sources->corpora().last().runCount, 1);
     }
@@ -480,16 +683,54 @@ class PipelineTests : public QObject {
         QVERIFY(fixture.api.requests.isEmpty());
     }
 
-    void stopsPollingWhenIndexMakesNoProgress() {
+    void reportsServerPreparationFailureAfterRepeatedProgress() {
         Fixture fixture;
         fixture.open({stored(*fixture.catalog.corpora.first().reference)});
         fixture.inspector.selectDefaultBenchmark();
-        fixture.api.replies[route("POST", Embeddings)] = {progress("incomplete", 4)};
+        fixture.api.replies[route("POST", Preparations)] = {preparation("preparing")};
+        fixture.api.replies[route("GET", Preparation)] = {
+            preparation("preparing", 4), preparation("preparing", 4),
+            preparation("failed", 4, "embedding_index_incomplete")};
         fixture.inspector.runQuestion(0);
         QTRY_VERIFY(!fixture.inspector.busy());
-        QCOMPARE(fixture.api.requests.count(Embeddings), 2);
+        QCOMPARE(fixture.api.requests.count(Preparation), 3);
         QCOMPARE(fixture.api.requests.count(BenchmarkAnswers), 0);
-        QVERIFY(!fixture.inspector.feedback().isEmpty());
+        QCOMPARE(fixture.inspector.feedback(), QStringLiteral("Preparation failed"));
+        QVERIFY(!fixture.inspector.hybridProblem());
+    }
+
+    void continuesPollingWhenTheBackendRejectsStoppingPreparation() {
+        Fixture fixture;
+        fixture.open({stored(*fixture.catalog.corpora.first().reference)});
+        fixture.inspector.selectDefaultBenchmark();
+        fixture.api.replies[route("POST", Preparations)] = {preparation("preparing")};
+        fixture.api.replies[route("DELETE", Preparation)] = {
+            problem("embedding_busy", "Cancellation could not be confirmed")};
+        fixture.api.replies[route("GET", Preparation)] = {preparation("ready", 8)};
+        fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer("hybrid")};
+
+        fixture.inspector.runQuestion(0);
+        fixture.inspector.stop();
+        QTRY_VERIFY(!fixture.inspector.stopping());
+        QVERIFY(fixture.inspector.preparing());
+        QVERIFY(fixture.inspector.feedback().contains("Cancellation could not be confirmed"));
+        QTRY_COMPARE(fixture.inspector.finishedCount(), 1);
+        QCOMPARE(fixture.api.requests.count(Preparation), 2);
+    }
+
+    void stopsPreparationWithoutSendingAnAnswer() {
+        Fixture fixture;
+        fixture.open({stored(*fixture.catalog.corpora.first().reference)});
+        fixture.inspector.selectDefaultBenchmark();
+        fixture.api.replies[route("POST", Preparations)] = {preparation("preparing")};
+        fixture.api.replies[route("DELETE", Preparation)] = {preparation("cancelling", 4)};
+        fixture.api.replies[route("GET", Preparation)] = {preparation("cancelled", 4)};
+        fixture.inspector.runQuestion(0);
+        fixture.inspector.stop();
+        QTRY_VERIFY(!fixture.inspector.busy());
+        QCOMPARE(fixture.api.requests.count(Preparation), 2);
+        QCOMPARE(fixture.api.requests.count(BenchmarkAnswers), 0);
+        QCOMPARE(fixture.inspector.feedback(), QStringLiteral("Benchmark stopped."));
     }
 
     void acceptsJsonSuiteAndRejectsInvalidReference() {
@@ -557,7 +798,7 @@ class PipelineTests : public QObject {
         fixture.inspector.importFiles({QUrl::fromLocalFile(file.fileName())});
         QVERIFY(fixture.inspector.sourceReady());
         fixture.api.replies[route("POST", BenchmarkAnswers)] = {answer()};
-        fixture.inspector.ask("When do we retry?", -1);
+        fixture.inspector.ask("When do we retry?");
         QTRY_VERIFY(fixture.inspector.result().present());
         const auto request = fixture.api.requestBodies.value(route("POST", BenchmarkAnswers));
         QCOMPARE(request.value("documents").toArray().first().toObject().value("path"),

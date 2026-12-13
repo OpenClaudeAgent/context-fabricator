@@ -167,6 +167,11 @@ pub enum Event {
     EmbeddingWorkerUnavailable,
     EmbeddingWorkerBusy,
     HistoryPairsSelected,
+    HistoryChildExcerptSelected,
+    AddedSymbolSelected,
+    AddedChangelogEntrySelected,
+    LocalSearchTraceMissing,
+    ApplicationSourceMissing,
     ActionsAttemptSelected,
     LatestActionsRunSelected,
     HistoryPairNotCited,
@@ -213,6 +218,19 @@ impl Event {
             Self::EmbeddingIndexIncomplete => "Semantic index incomplete",
             Self::EmbeddingWorkerUnavailable => "Embedding worker unavailable",
             Self::EmbeddingWorkerBusy => "Embedding worker busy",
+            Self::HistoryChildExcerptSelected => {
+                "Selected child-side lines from the pinned comparison"
+            }
+            Self::AddedSymbolSelected => "Selected the added symbol in the pinned comparison",
+            Self::AddedChangelogEntrySelected => {
+                "Selected an added changelog entry from the pinned comparison"
+            }
+            Self::LocalSearchTraceMissing => {
+                "Local search invocation is unavailable in repository evidence"
+            }
+            Self::ApplicationSourceMissing => {
+                "Application source unavailable in the selected scope"
+            }
             Self::HistoryPairsSelected => "Paired history lookup selected",
             Self::ActionsAttemptSelected => "Selected the requested workflow run attempt",
             Self::LatestActionsRunSelected => "Latest recorded workflow run selected",
@@ -261,6 +279,11 @@ impl Event {
             Self::EmbeddingWorkerUnavailable,
             Self::EmbeddingWorkerBusy,
             Self::HistoryPairsSelected,
+            Self::HistoryChildExcerptSelected,
+            Self::AddedSymbolSelected,
+            Self::AddedChangelogEntrySelected,
+            Self::LocalSearchTraceMissing,
+            Self::ApplicationSourceMissing,
             Self::ActionsAttemptSelected,
             Self::LatestActionsRunSelected,
             Self::HistoryPairNotCited,

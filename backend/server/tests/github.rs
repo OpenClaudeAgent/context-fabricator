@@ -549,6 +549,13 @@ async fn current_code_refresh_resumes_and_counts_read_only_hops() -> Result<(), 
     let route = "/v1/github/repositories/41/refresh";
     let first = call(&app, "POST", route, Value::Null, 200).await?;
     assert_eq!(first["commit"], "a".repeat(40));
+    let readiness_route =
+        "/v1/answers/readiness?repositoryId=41&branch=main&includeSourceFreshness=true";
+    let ready = call(&app, "GET", readiness_route, Value::Null, 200).await?;
+    let source = &ready["sourceFreshness"]["sources"][0];
+    assert_eq!(source["state"], "ready");
+    assert_eq!(source["commit"], first["commit"]);
+    assert!(source["publishedAtMs"].is_number());
     let first_hit = store.search(&ctxfab_server::application::SearchQuery::parse(
         "paced_source_fixture",
     )?)?;
@@ -564,6 +571,11 @@ async fn current_code_refresh_resumes_and_counts_read_only_hops() -> Result<(), 
     fs::write(origin.directory.path().join("fail-code"), [])?;
     call(&app, "POST", route, Value::Null, 503).await?;
     let throttled = call(&app, "GET", "/v1/github", Value::Null, 200).await?;
+    let paused = call(&app, "GET", readiness_route, Value::Null, 200).await?;
+    let source = &paused["sourceFreshness"]["sources"][0];
+    assert_eq!(source["state"], "waiting");
+    assert_eq!(source["commit"], first["commit"]);
+    assert_eq!(source["canRetry"], false);
     let retry_at = throttled["repositories"][0]["codeCollection"]["nextAtMs"]
         .as_i64()
         .ok_or("retry due")?;
@@ -592,6 +604,10 @@ async fn current_code_refresh_resumes_and_counts_read_only_hops() -> Result<(), 
     Clock::system().wait_until(retry_at).await;
     let second = call(&app, "POST", route, Value::Null, 200).await?;
     assert_eq!(second["commit"], "b".repeat(40));
+    let ready = call(&app, "GET", readiness_route, Value::Null, 200).await?;
+    let source = &ready["sourceFreshness"]["sources"][0];
+    assert_eq!(source["state"], "ready");
+    assert_eq!(source["commit"], second["commit"]);
     let hits = store.search(&ctxfab_server::application::SearchQuery::parse(
         "paced_source_fixture",
     )?)?;
@@ -612,8 +628,19 @@ async fn current_code_refresh_resumes_and_counts_read_only_hops() -> Result<(), 
     );
     let log = origin.hits()?;
     assert_counted_code_hops(&store, &log)?;
+    assert_collection_retained_after_disconnect(&app, &store, &origin, route, &log).await?;
+    Ok(())
+}
+
+async fn assert_collection_retained_after_disconnect(
+    app: &axum::Router,
+    store: &SqliteStore,
+    origin: &Origin,
+    route: &str,
+    log: &str,
+) -> Result<(), Box<dyn Error>> {
     call(
-        &app,
+        app,
         "DELETE",
         "/v1/github/credential?revision=2",
         Value::Null,
@@ -624,7 +651,7 @@ async fn current_code_refresh_resumes_and_counts_read_only_hops() -> Result<(), 
         "newly_collected_fixture",
     )?)?;
     assert_eq!(retained[0].access, "retained");
-    call(&app, "POST", route, Value::Null, 403).await?;
+    call(app, "POST", route, Value::Null, 403).await?;
     assert_eq!(origin.hits()?, log);
     Ok(())
 }

@@ -14,6 +14,7 @@ SurfaceDialog {
     signal manageDownloads
 
     property string answerProfile
+    property bool answerPicked: false
     property bool embedding: false
     property string embeddingProfile
     property bool preferLocalArchive: false
@@ -35,16 +36,16 @@ SurfaceDialog {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(530, parent.width - 24)
+    width: Math.min(600, parent.width - 24)
     implicitHeight: implicitHeaderHeight + details.implicitHeight + implicitFooterHeight + topPadding + bottomPadding
-    height: Math.min(implicitHeight, 560, parent.height - 24)
+    height: Math.min(620, parent.height - 24)
     title: qsTr("Set Up Answers")
     modal: true
     closePolicy: Popup.CloseOnEscape
     objectName: "inferenceSetupDialog"
 
     function refreshModels(): void {
-        if (answerProfile === "" && library.setupAnswers.count > 0)
+        if (!answerPicked && library.setupAnswers.count > 0)
             answerProfile = library.setupAnswers.entryAt(0).profile; // qmllint disable compiler
         selectionAvailable = library.setupAnswers.containsProfile(answerProfile) && (!embedding || embeddingProfile === "" || library.setupEmbeddings.containsProfile(embeddingProfile)); // qmllint disable compiler
         chosenAnswer = library.modelForProfile(answerProfile); // qmllint disable compiler
@@ -56,8 +57,10 @@ SurfaceDialog {
 
     function editOptions(): void {
         editingAgain = true;
-        if (workflow.lastAnswerProfile !== "")
+        if (workflow.lastAnswerProfile !== "") {
+            answerPicked = true;
             answerProfile = workflow.lastAnswerProfile;
+        }
         embedding = workflow.lastEmbedding;
         embeddingProfile = workflow.lastEmbeddingProfile;
         refreshModels();
@@ -71,6 +74,7 @@ SurfaceDialog {
     onAboutToShow: {
         editingAgain = false;
         answerProfile = "";
+        answerPicked = false;
         embedding = false;
         embeddingProfile = "";
         preferLocalArchive = false;
@@ -186,6 +190,7 @@ SurfaceDialog {
                             ButtonGroup.group: answerChoices
                             checked: entry.profile === dialog.answerProfile
                             onClicked: {
+                                dialog.answerPicked = true;
                                 dialog.answerProfile = entry.profile;
                                 dialog.refreshModels();
                             }
@@ -194,13 +199,11 @@ SurfaceDialog {
                     SetupModelSource {
                         model: dialog.chosenAnswer
                     }
-                    Label {
+                    PanelState {
                         Layout.fillWidth: true
                         visible: dialog.library.setupAnswers.count === 0 || dialog.library.catalogFeedback !== ""
-                        text: dialog.library.catalogFeedback || (dialog.library.catalogReady ? qsTr("Recommended model choices are unavailable.") : qsTr("Loading model choices…"))
-                        textFormat: Text.PlainText
-                        color: Theme.muted
-                        wrapMode: Text.Wrap
+                        loading: !dialog.library.catalogReady && dialog.library.catalogFeedback === ""
+                        message: dialog.library.catalogFeedback || (loading ? qsTr("Loading model choices…") : qsTr("Recommended model choices are unavailable."))
                     }
                 }
             }
@@ -211,13 +214,29 @@ SurfaceDialog {
                 contentItem: ColumnLayout {
                     spacing: 5
 
-                    Switch {
-                        text: qsTr("Add semantic search")
-                        objectName: "setupOptionalEmbedding"
-                        checked: dialog.embedding
-                        onToggled: {
-                            dialog.embedding = checked;
-                            dialog.refreshModels();
+                    RowLayout {
+                        Layout.fillWidth: true
+                        objectName: "setupSemanticSearchRow"
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Add semantic search")
+                            Accessible.ignored: true
+                            wrapMode: Text.Wrap
+                        }
+                        Switch {
+                            Accessible.name: qsTr("Add semantic search")
+                            objectName: "setupOptionalEmbedding"
+                            checked: dialog.embedding
+                            palette.dark: enabled ? Theme.primary : Theme.outline
+                            palette.midlight: Theme.outline
+                            palette.window: Theme.accentText
+                            palette.light: Theme.accentText
+                            palette.mid: Theme.muted
+                            palette.highlight: Theme.accent
+                            onToggled: {
+                                dialog.embedding = checked;
+                                dialog.refreshModels();
+                            }
                         }
                     }
                     ButtonGroup {
@@ -225,6 +244,7 @@ SurfaceDialog {
                     }
                     RadioButton {
                         visible: dialog.embedding
+                        objectName: "setupAutomaticEmbedding"
                         text: qsTr("Automatic")
                         ButtonGroup.group: embeddingChoices
                         checked: dialog.embeddingProfile === ""
@@ -260,84 +280,21 @@ SurfaceDialog {
                 archiveName: dialog.archiveName
                 onChooseArchive: dialog.chooseArchive("")
             }
-            RowLayout {
+            PanelState {
                 Layout.fillWidth: true
                 visible: dialog.workflow.reviewing || dialog.workflow.writing
-                BusyIndicator {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
-                    running: parent.visible
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: dialog.workflow.writing ? qsTr("Applying setup…") : qsTr("Checking setup requirements…")
-                    wrapMode: Text.Wrap
-                }
+                loading: visible
+                message: dialog.workflow.writing ? qsTr("Applying setup…") : qsTr("Checking setup requirements…")
             }
-            SurfaceGroup {
+            InferenceSetupProgress {
                 Layout.fillWidth: true
                 visible: !dialog.workflow.writing && !dialog.workflow.reviewing && !dialog.workflow.hasPlan && (dialog.workflow.inProgress || dialog.showingResult)
-                contentItem: ColumnLayout {
-                    spacing: 8
-                    Label {
-                        Layout.fillWidth: true
-                        objectName: "setupActiveModel"
-                        text: dialog.activeModel.profile !== "" ? dialog.activeModel.label : dialog.workflow.activeProfile
-                        visible: text !== ""
-                        textFormat: Text.PlainText
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.Wrap
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        objectName: "setupPhase"
-                        text: dialog.workflow.statusText
-                        color: Theme.muted
-                        wrapMode: Text.Wrap
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: dialog.workflow.transferring && dialog.activeModel.profile !== ""
-                        objectName: "setupProgressBytes"
-                        text: qsTr("%1 of %2").arg(dialog.activeModel.partialSize).arg(dialog.activeModel.size)
-                        color: Theme.muted
-                        wrapMode: Text.Wrap
-                    }
-                    ProgressBar {
-                        Layout.fillWidth: true
-                        visible: dialog.workflow.inProgress && !dialog.workflow.waitingForArchive
-                        objectName: "setupProgress"
-                        value: dialog.activeModel.progress
-                        indeterminate: !dialog.workflow.transferring || !dialog.activeModel.determinate
-                        Accessible.name: dialog.workflow.statusText
-                    }
-                    SetupModelSource {
-                        model: dialog.activeModel
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: text !== ""
-                        text: dialog.workflow.statusError
-                        textFormat: Text.PlainText
-                        color: Theme.danger
-                        wrapMode: Text.Wrap
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        visible: dialog.workflow.waitingForArchive
-                        spacing: 6
-                        ActionButton {
-                            text: qsTr("Choose Runtime ZIP…")
-                            onClicked: dialog.chooseArchive(dialog.workflow.operationId)
-                        }
-                        ActionButton {
-                            text: qsTr("Cancel Waiting Setup…")
-                            onClicked: {
-                                cancelWaiting.operation = dialog.workflow.operationId;
-                                cancelWaiting.open();
-                            }
-                        }
-                    }
+                workflow: dialog.workflow
+                model: dialog.activeModel
+                onChooseArchive: dialog.chooseArchive(dialog.workflow.operationId)
+                onCancelWaitingRequested: {
+                    cancelWaiting.operation = dialog.workflow.operationId;
+                    cancelWaiting.open();
                 }
             }
             Label {
@@ -477,7 +434,11 @@ SurfaceDialog {
         required property libraryModel entry
         Layout.fillWidth: true
         objectName: "setupChoice-" + entry.profile
-        text: entry.recommendedForSetup ? qsTr("%1 · Recommended · %2").arg(entry.label).arg(entry.size) : "%1 · %2".arg(entry.label).arg(entry.size)
+        text: {
+            if (entry.installed)
+                return entry.label + " · " + qsTr("Already installed");
+            return entry.recommendedForSetup ? qsTr("%1 · Recommended · %2").arg(entry.label).arg(entry.size) : "%1 · %2".arg(entry.label).arg(entry.size);
+        }
         contentItem: Label {
             text: choice.text
             textFormat: Text.PlainText

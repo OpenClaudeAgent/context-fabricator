@@ -312,7 +312,11 @@ class GitHubTests : public QObject {
         QTRY_VERIFY(!connector.busy());
         connector.verifyAccess();
         QTRY_COMPARE(activity.availability(), Activity::Ready);
-        QVERIFY(connector.draftNeedsReview());
+        QTRY_VERIFY(!connector.busy());
+        QVERIFY(connector.draftVerified());
+        QVERIFY(!connector.draftNeedsReview());
+        QCOMPARE(connector.draftBranch(), QStringLiteral("trunk"));
+        QCOMPARE(connector.draftFeatures(), int(Connector::Actions));
         QCOMPARE(activity.branch(), QStringLiteral("trunk"));
     }
 
@@ -907,8 +911,6 @@ class GitHubTests : public QObject {
         const int edited = AllFeatures ^ Connector::BranchFiles;
         first.saveRepository(first.draftRepository(), "main", 90, edited);
         QTRY_VERIFY_WITH_TIMEOUT(first.draftNeedsReview(), 18000);
-        QVERIFY(!first.draftCanReview());
-        first.reload();
         QTRY_VERIFY(first.draftCanReview());
         first.reviewDraft(first.draftRepository(), "main", 90, edited);
         QVERIFY(!first.draftNeedsReview());

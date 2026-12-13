@@ -20,6 +20,41 @@ Item {
         return repository.toLowerCase().includes(page.filter);
     }
 
+    property string answerRecoveryAction
+    property string answerRecoveryRepository
+
+    function resumeAnswers(action: string, repository: string): void {
+        answerRecoveryAction = action;
+        answerRecoveryRepository = repository;
+        completeAnswerRecovery();
+    }
+
+    function completeAnswerRecovery(): void {
+        if (!visible || !github.ready || github.busy || answerRecoveryAction.length === 0)
+            return;
+        const action = answerRecoveryAction;
+        answerRecoveryAction = "";
+        if (action === "connectGitHub")
+            account.open();
+        else if (action === "addRepository")
+            picker.open();
+        else if (action === "openRepository") {
+            const row = github.repositoryList.names.indexOf(answerRecoveryRepository);
+            if (row >= 0)
+                github.editRepository(row); // qmllint disable compiler
+        }
+    }
+
+    onVisibleChanged: completeAnswerRecovery()
+
+    Connections {
+        target: page.github
+
+        function onChanged() {
+            page.completeAnswerRecovery();
+        }
+    }
+
     function focusBack(): void {
         back.forceActiveFocus();
     }
@@ -95,12 +130,12 @@ Item {
                 }
             }
 
-            Label {
+            PanelState {
                 Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(90, scroll.availableHeight - 100)
                 visible: page.github.busy && !page.github.ready
-                text: qsTr("Loading GitHub…")
-                color: Theme.muted
-                wrapMode: Text.WordWrap
+                loading: visible
+                message: qsTr("Loading GitHub…")
             }
 
             Label {
@@ -154,26 +189,24 @@ Item {
                         placeholderText: qsTr("Filter configured repositories")
                     }
 
-                    Label {
+                    PanelState {
                         Layout.fillWidth: true
+                        Layout.preferredHeight: 96
                         visible: configuredFilter.visible && !page.hasMatchingRepository
-                        text: qsTr("No repositories match this filter.")
                         objectName: "githubNoConfiguredMatches"
-                        color: Theme.muted
-                        wrapMode: Text.WordWrap
+                        message: qsTr("No repositories match this filter.")
                     }
 
                     Repeater {
                         model: page.github.repositoryList
 
                         GitHubConfiguredRepositoryRow {
-                            id: repositoryRow
-
                             required property int index
 
                             Layout.fillWidth: true
-                            visible: page.matchesFilter(repositoryRow.entry.name)
+                            visible: page.matchesFilter(entry.name)
                             enabled: !page.github.busy
+
                             onClicked: page.github.editRepository(index) // qmllint disable compiler
                         }
                     }

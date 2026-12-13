@@ -8,6 +8,7 @@ struct GitHubView: View {
   let store: StoreOf<GitHubConnector>
   let traceInspector: StoreOf<TraceInspector>
   let answers: StoreOf<Answers>
+  @Binding var recovery: Components.Schemas.AnswerReadiness?
   @State private var filter = ""
   @State private var searching = false
 
@@ -36,6 +37,21 @@ struct GitHubView: View {
         }
     }
     .onAppear { store.send(.workspaceVisibilityChanged(true)) }
+    .onChange(of: store.busy, initial: true) { _, busy in
+      guard !busy, let recovery, let snapshot = store.snapshot else { return }
+      self.recovery = nil
+      switch recovery.action {
+      case .connectGitHub: store.send(.openAccount)
+      case .addRepository: store.send(.add)
+      case .openRepository:
+        if let repository = snapshot.repositories.first(where: {
+          $0.repository.id == recovery.repository?.id
+        }) {
+          store.send(.edit(repository))
+        }
+      default: break
+      }
+    }
     .onDisappear { store.send(.workspaceVisibilityChanged(false)) }
   }
 

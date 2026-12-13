@@ -91,6 +91,18 @@ QUrl AnswerCitation::lines() const { return githubUrl(citation_.getLineUrl()); }
 
 QUrl AnswerCitation::run() const { return githubUrl(citation_.getWorkflowRun().getRunUrl()); }
 
+QString AnswerResult::draft() const {
+    return answer_.getEvidenceReview().getPipeline().getDraft().getAnswer();
+}
+
+QList<ProposedCitation> AnswerResult::proposedCitations() const {
+    QList<ProposedCitation> citations;
+    for (const auto &citation : answer_.getInspectionFailure().getProposedCitations()) {
+        citations.append(ProposedCitation(citation));
+    }
+    return citations;
+}
+
 bool AnswerResult::abstained() const { return answer_.getOutcome() == "insufficientEvidence"; }
 
 bool AnswerResult::affectedBy(const QSet<qint64> &repositories) const {

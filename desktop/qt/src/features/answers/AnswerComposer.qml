@@ -88,7 +88,7 @@ ColumnLayout {
                     Accessible.name: qsTr("Model")
                     labels: composer.answers.modelLabels
                     selectedIndex: composer.answers.activeModelIndex
-                    displayText: selectedIndex >= 0 && selectedIndex < labels.length ? labels[selectedIndex] : ""
+                    displayText: selectedIndex >= 0 && selectedIndex < labels.length ? labels[selectedIndex] : qsTr("Choose a Model…")
                     onActivated: function (index) {
                         composer.answers.selectModel(index); // qmllint disable compiler
                     }
@@ -100,7 +100,7 @@ ColumnLayout {
                     Layout.preferredWidth: 20
                     Layout.preferredHeight: 20
                     visible: running
-                    running: composer.answers.busy || composer.answers.modelsBusy
+                    running: composer.answers.modelsBusy && composer.answers.activeModelIndex >= 0
                 }
                 ActionButton {
                     visible: composer.answers.busy

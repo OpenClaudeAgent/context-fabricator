@@ -1,6 +1,12 @@
 import Foundation
 
 extension SessionClient {
+  public func resolveAnswerHistoryScope(_ scope: Components.Schemas.AnswerHistoryScope)
+    async throws -> Components.Schemas.AnswerHistoryResumeScope
+  {
+    try await client.resolveAnswerHistoryScope(body: .json(scope)).ok.body.json
+  }
+
   public func answerHistorySettings() async throws -> Components.Schemas.AnswerHistorySettings {
     switch try await client.getAnswerHistorySettings(.init()) {
     case .ok(let response): return try response.body.json

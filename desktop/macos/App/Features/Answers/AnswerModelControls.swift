@@ -20,8 +20,8 @@ struct AnswerModelControls: View {
     if connection == .connecting {
       ProgressView("Connecting to the backend").controlSize(.small)
       libraryMenu
-    } else if connection == .ready, let models = store.models, let active = store.activeModel {
-      modelMenu(active, profiles: models.profiles)
+    } else if connection == .ready, let models = store.models, !models.profiles.isEmpty {
+      modelMenu(store.activeModel, profiles: models.profiles)
     } else if connection == .ready {
       if store.models != nil {
         Button("Local model required", systemImage: "cpu", action: showModelLibrary)
@@ -44,7 +44,8 @@ struct AnswerModelControls: View {
   }
 
   private func modelMenu(
-    _ active: Components.Schemas.GenerationProfile, profiles: [Components.Schemas.GenerationProfile]
+    _ active: Components.Schemas.GenerationProfile?,
+    profiles: [Components.Schemas.GenerationProfile]
   ) -> some View {
     HStack(spacing: 12) {
       Menu {
@@ -52,7 +53,7 @@ struct AnswerModelControls: View {
           Button {
             store.send(.selectModel(model.id))
           } label: {
-            if model.id == active.id {
+            if model.id == active?.id {
               Label(model.label, systemImage: "checkmark")
             } else {
               Text(model.label)
@@ -63,19 +64,26 @@ struct AnswerModelControls: View {
         Divider()
         manageModelsAction
       } label: {
-        Label(active.label, systemImage: "cpu").font(.callout)
-          .labelStyle(.titleAndIcon)
+        Group {
+          if let active {
+            Label(active.label, systemImage: "cpu")
+          } else {
+            Label("Choose a Model…", systemImage: "cpu")
+          }
+        }
+        .font(.callout)
+        .labelStyle(.titleAndIcon)
       }
       .menuStyle(.borderlessButton)
       .fixedSize()
       .help("Choose a local model or manage models")
-      .accessibilityLabel("Local model, \(active.label)")
+      .accessibilityLabel(
+        active.map { Text("Local model, \($0.label)") } ?? Text("Choose a Model…")
+      )
       .accessibilityIdentifier("generation-model-picker")
 
       if let loading = profiles.first(where: { $0.id == store.loadingModel }) {
         modelProgress("Loading \(loading.label)…", id: "generation-model-loading")
-      } else if store.answerBusy {
-        modelProgress("Generating locally", id: "answer-generation-progress")
       }
     }
   }

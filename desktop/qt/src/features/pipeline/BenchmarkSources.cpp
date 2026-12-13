@@ -75,19 +75,23 @@ BenchmarkSources::workflowRows(const QList<openapi::GitHubActions> &snapshots,
             action.setRunId(run.getId());
             action.setAttempt(run.getAttempt());
             action.setDownloaded(downloaded);
+            const auto workflow = names.value(run.getWorkflowId(), snapshot.getBranch());
             rows.append({workflowKey(action),
-                         snapshot.getRepository() + QStringLiteral(" · ") +
-                             names.value(run.getWorkflowId(), snapshot.getBranch()),
-                         snapshot.getBranch() + QStringLiteral(" · ") +
-                             run.getCreatedAt().toLocalTime().toString(Qt::ISODate),
-                         workflowActive(action), downloaded});
+                         snapshot.getRepository() + QStringLiteral(" · ") + workflow,
+                         snapshot.getRepository(), workflow,
+                         QStringLiteral("%1 / %2").arg(run.getId()).arg(run.getAttempt()),
+                         run.getHeadSha(), workflowActive(action), downloaded});
         }
     }
     return rows;
 }
 
-QList<BenchmarkWorkflowRow> BenchmarkSources::workflows() const {
-    auto rows = workflowRows(captures_, false);
+QList<BenchmarkWorkflowRow> BenchmarkSources::recordedWorkflows() const {
+    return workflowRows(captures_, false);
+}
+
+QList<BenchmarkWorkflowRow> BenchmarkSources::downloadedWorkflows() const {
+    QList<BenchmarkWorkflowRow> rows;
     for (const auto &download : downloads_) {
         rows.append(workflowRows(download.getSnapshots(), true));
     }
@@ -105,9 +109,8 @@ bool BenchmarkSources::active(const openapi::BenchmarkReference &reference) cons
 }
 
 BenchmarkSuite BenchmarkSources::recordedSuite() const {
-    BenchmarkSuite recorded{.id = QStringLiteral("recorded"),
-                            .title = tr("Recorded Benchmark Attempts"),
-                            .questions = {}};
+    BenchmarkSuite recorded{
+        .id = QStringLiteral("recorded"), .title = tr("Bundled Runs"), .questions = {}};
     QSet<QString> observed;
     for (const auto &row : workflowRows(captures_, false)) {
         observed.insert(row.key);

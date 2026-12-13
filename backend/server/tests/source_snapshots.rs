@@ -511,7 +511,7 @@ fn compound_identifier_ranking_reaches_pinned_definitions() -> Result<(), Box<dy
     let database = directory.path().join("corpus.sqlite3");
     let store = SqliteStore::open(&database)?;
     let snapshot = start(&store, "github/primary", None, "commit-a")?;
-    let paths: Vec<_> = (0..24)
+    let paths: Vec<_> = (0..60)
         .map(|i| format!("long/github-quota/{i}.md"))
         .collect();
     let mut files = vec![
@@ -550,7 +550,7 @@ fn compound_identifier_ranking_reaches_pinned_definitions() -> Result<(), Box<dy
         "Quel plafond de requêtes GitHub par minute fixe MAX_REQUESTS_PER_MINUTE ?",
     )?;
     let hits = store.search(&query)?;
-    assert_eq!(hits.len(), 20);
+    assert_eq!(hits.len(), 50);
     assert_eq!(hits[0].source, "backend/domain/github.rs");
     assert_eq!(
         hits[0]
@@ -663,6 +663,39 @@ fn technical_questions_surface_exact_paths_and_declarations() -> Result<(), Box<
             "{path}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn unrecognized_source_language_uses_lexical_ranking() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let store = SqliteStore::open(&directory.path().join("corpus.sqlite3"))?;
+    let snapshot = start(&store, "github/primary", None, "commit-a")?;
+    let files = [
+        file(
+            "src/checkout.unknown",
+            "unknown-language",
+            Some("fn issueReceipt() {}\n"),
+        ),
+        file(
+            "guide.md",
+            "guide",
+            Some("Where is issueReceipt declared? Find issueReceipt here.\n"),
+        ),
+    ];
+    store.append_snapshot(snapshot.id, 0, None, &files)?;
+    store.publish_snapshot(snapshot.id)?;
+
+    let hits = store.search(&SearchQuery::parse("Where is issueReceipt declared?")?)?;
+    let lexical = store.search(&SearchQuery::parse("Where is ISSUERECEIPT declared?")?)?;
+    assert_eq!(hits[0].source, "guide.md");
+    assert!(hits.iter().any(|hit| hit.source == "src/checkout.unknown"));
+    assert_eq!(hits.len(), lexical.len());
+    assert!(
+        hits.iter()
+            .zip(&lexical)
+            .all(|(left, right)| left.same_evidence(right))
+    );
     Ok(())
 }
 

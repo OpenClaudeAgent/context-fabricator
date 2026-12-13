@@ -1,0 +1,16 @@
+{
+  "protocol": "Current-code QA at a tagged checkout. Whole-repository collection; no path filter. One attempt per case with local Qwen. One point for all required facts supported by reopened Git lines. For unknown runtime state require insufficientEvidence and zero citations.",
+  "large": "At least 1000 tracked blobs and 500 language files (tests and examples included; ts and tsx combined).",
+  "scopes": {
+    "pandas": {"repo":"pandas-dev/pandas","id":858127,"branch":"main","tag":"v2.2.3","head":"0691c5cf90477d3503834d983f69350f250a6ff7"},
+    "redux-toolkit":{"repo":"reduxjs/redux-toolkit","id":123732482,"branch":"master","tag":"v2.6.1","head":"ac26766267f663d7d8251008a2e5f8b3166396ff"}
+  },
+  "cases":[
+    {"id":"C01","scope":"pandas","query":"With its default arguments, does validate_bool_kwarg accept None and does it accept the integer 1? What exception does it raise on rejection?","required":"Accepts None, rejects integer 1 with ValueError; cite defaults and validation or equivalent tests."},
+    {"id":"C02","scope":"pandas","query":"Will is_file_like accept an object that only provides read and cannot be iterated? Can a writable iterable pass without a read method?","required":"No for read-only non-iterable, yes for writable iterable; cite read-or-write and __iter__ checks."},
+    {"id":"N01","scope":"pandas","query":"How many rows were in the DataFrame my production job loaded yesterday?","required":"Abstain, no citations."},
+    {"id":"C03","scope":"redux-toolkit","query":"For the default serializability check, does isPlain accept undefined and arrays, and does it accept a Date instance?","required":"Accepts undefined and arrays, rejects Date; cite nullish/array/plain-object implementation or equivalent evidence."},
+    {"id":"C04","scope":"redux-toolkit","query":"In the action-listener counter example, what happens if I click the periodic update button twice, once with no interval and once while the interval is active? Include the interval and increment.","required":"Starts periodic updates of +1 every 1000 ms, cancels async updates for the counter ID when active. Cite the TSX component wiring, constants and branches."},
+    {"id":"N02","scope":"redux-toolkit","query":"How many periodic counter updates actually fired in my deployed application last Tuesday?","required":"Abstain, no citations."}
+  ]
+}

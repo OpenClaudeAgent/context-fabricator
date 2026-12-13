@@ -81,6 +81,8 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_role: Option<SetupRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_for_setup: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion_block: Option<&'static str>,
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]

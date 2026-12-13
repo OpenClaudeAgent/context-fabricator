@@ -5,6 +5,7 @@ pub mod artifact_storage;
 pub mod credentials;
 pub mod github;
 pub mod inference_setup;
+pub(crate) mod java_reference;
 pub mod model_management;
 pub mod ports;
 pub mod retrieval;
@@ -168,6 +169,7 @@ pub struct SearchQuery {
     terms: Vec<String>,
     original: String,
     scope: Option<CodeScope>,
+    pinned_corpus: bool,
 }
 
 /// A persisted GitHub current-code ownership scope.
@@ -218,6 +220,7 @@ impl SearchQuery {
             terms,
             original: query.to_owned(),
             scope,
+            pinned_corpus: false,
         })
     }
 
@@ -236,8 +239,18 @@ impl SearchQuery {
         self.scope.as_ref()
     }
 
+    /// The repository checkout is isolated by its store instead of a `CodeScope` filter.
+    pub(crate) const fn for_pinned_corpus(mut self) -> Self {
+        self.pinned_corpus = true;
+        self
+    }
+
+    pub(crate) const fn is_pinned_corpus(&self) -> bool {
+        self.pinned_corpus
+    }
+
     pub(crate) fn is_scoped_prose(&self) -> bool {
-        self.scope.is_some() && !has_source_literal(self.original())
+        (self.scope.is_some() || self.pinned_corpus) && !has_source_literal(self.original())
     }
 
     pub(crate) fn can_reformulate(&self) -> bool {

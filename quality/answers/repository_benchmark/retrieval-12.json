@@ -1,0 +1,215 @@
+{
+  "scopes": {
+    "go-cache": {
+      "git": "go-cache",
+      "repo": "patrickmn/go-cache",
+      "id": 3087541,
+      "branch": "master",
+      "head": "46f407853014144407b6c2ec7ccc76bf67958d93",
+      "path": "cache.go"
+    },
+    "schedule": {
+      "git": "schedule",
+      "repo": "dbader/schedule",
+      "id": 10155460,
+      "branch": "master",
+      "head": "82a43db1b938d8fdf60103bd41f329e06c8d3651",
+      "path": "schedule/__init__.py"
+    },
+    "p-retry": {
+      "git": "p-retry",
+      "repo": "sindresorhus/p-retry",
+      "id": 71542126,
+      "branch": "main",
+      "head": "ac3c4cdb7f015e1f71825e4274e2323a49b615eb",
+      "path": "index.js"
+    }
+  },
+  "cases": [
+    {
+      "scope": "go-cache",
+      "id": "C01",
+      "query": "Why can ItemCount still include a key whose TTL has already elapsed?",
+      "required": "Counts map entries without checking expiration until cleanup.",
+      "lines": [
+        [
+          1055,
+          1061
+        ]
+      ]
+    },
+    {
+      "scope": "go-cache",
+      "id": "C02",
+      "query": "Can I use Add to replace an expired key before the cleanup job runs? What error, if any, do I get?",
+      "required": "Yes, expired means absent, it sets the new item and returns nil.",
+      "lines": [
+        [
+          90,
+          101
+        ],
+        [
+          168,
+          179
+        ]
+      ]
+    },
+    {
+      "scope": "go-cache",
+      "id": "C03",
+      "query": "Does DeleteExpired invoke the eviction callback while it holds the cache lock? How are the callbacks deferred?",
+      "required": "It collects evicted key/value pairs under lock and calls the handler after unlocking.",
+      "lines": [
+        [
+          931,
+          947
+        ]
+      ]
+    },
+    {
+      "scope": "go-cache",
+      "id": "C04",
+      "query": "How can I distinguish a missing key from a key with no expiry using GetWithExpiration?",
+      "required": "Both have zero time. Missing returns false, a present non-expiring item returns true.",
+      "lines": [
+        [
+          142,
+          149
+        ],
+        [
+          162,
+          165
+        ]
+      ]
+    },
+    {
+      "scope": "go-cache",
+      "id": "C05",
+      "query": "How many keys did DeleteExpired remove from our production cache yesterday?",
+      "required": "Abstain. Production telemetry is absent.",
+      "lines": []
+    },
+    {
+      "scope": "schedule",
+      "id": "C06",
+      "query": "My job is due every minute but I only call run_pending once an hour. How many times will that job run on the next call?",
+      "required": "Once. Missed runs are not replayed.",
+      "lines": [
+        [
+          89,
+          101
+        ]
+      ]
+    },
+    {
+      "scope": "schedule",
+      "id": "C07",
+      "query": "What happens to untagged jobs when I call Scheduler.clear(\"nightly\")? What if I omit the argument?",
+      "required": "Untagged jobs survive the tagged clear. Omitting the tag clears all.",
+      "lines": [
+        [
+          135,
+          148
+        ]
+      ]
+    },
+    {
+      "scope": "schedule",
+      "id": "C08",
+      "query": "To stop future runs, must my job return a CancelJob instance or can it return the class itself?",
+      "required": "Both the class and an instance trigger cancellation.",
+      "lines": [
+        [
+          172,
+          175
+        ]
+      ]
+    },
+    {
+      "scope": "schedule",
+      "id": "C09",
+      "query": "If my job can run now but its next run would be past the deadline, does Job.run call my function and what does it return?",
+      "required": "It runs the function now but returns CancelJob instead of its result.",
+      "lines": [
+        [
+          674,
+          698
+        ]
+      ]
+    },
+    {
+      "scope": "schedule",
+      "id": "C10",
+      "query": "Which job tag had the most cancellations in our production scheduler last week?",
+      "required": "Abstain. Production telemetry is absent.",
+      "lines": []
+    },
+    {
+      "scope": "p-retry",
+      "id": "C11",
+      "query": "What should I use instead of the forever option for unlimited retries, and what happens if I keep passing forever?",
+      "required": "Use retries set to Infinity. Passing forever throws an error.",
+      "lines": [
+        [
+          253,
+          255
+        ]
+      ]
+    },
+    {
+      "scope": "p-retry",
+      "id": "C12",
+      "query": "Is retries set to 1.5 accepted? What type of error will I see if it is rejected?",
+      "required": "No. Non-integer finite retry counts throw TypeError.",
+      "lines": [
+        [
+          13,
+          17
+        ]
+      ]
+    },
+    {
+      "scope": "p-retry",
+      "id": "C13",
+      "query": "When an ordinary operation fails with no retries left, do onFailedAttempt and shouldRetry both run?",
+      "required": "onFailedAttempt runs, then the error is thrown before shouldRetry.",
+      "lines": [
+        [
+          207,
+          222
+        ]
+      ]
+    },
+    {
+      "scope": "p-retry",
+      "id": "C14",
+      "query": "When my operation throws nested AbortError wrappers around an Error, which error reaches my catch block?",
+      "required": "The innermost original Error is rethrown after recursively unwrapping.",
+      "lines": [
+        [
+          147,
+          155
+        ],
+        [
+          171,
+          173
+        ]
+      ]
+    },
+    {
+      "scope": "p-retry",
+      "id": "C15",
+      "query": "How many operations exhausted their retry budget in our production service last month?",
+      "required": "Abstain. Production telemetry is absent.",
+      "lines": []
+    }
+  ],
+  "modes": [
+    "bm25",
+    "hybrid"
+  ],
+  "rubric": "Current branch only. One response per question and mode. Pass if the published answer covers every required fact without contradiction and reopened citations directly support all claims. Equivalent proofs accepted. For controls require explicit abstention with no invented data. Separate errors from refusals. Assess retrieval, model input, generation, verification.",
+  "generator": "Qwen3-4B-Instruct-2507-Q4_K_M",
+  "embedding": "Qwen3-Embedding-0.6B-Q8_0",
+  "reviewEvidence": false
+}

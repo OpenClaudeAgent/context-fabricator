@@ -18,6 +18,7 @@ ScrollView {
 
     ColumnLayout {
         width: pane.availableWidth
+        height: Math.max(implicitHeight, pane.availableHeight)
         spacing: Theme.gap
 
         ColumnLayout {
@@ -110,12 +111,12 @@ ScrollView {
             }
         }
 
-        Label {
+        PanelState {
             Layout.fillWidth: true
+            Layout.fillHeight: true
             visible: pane.answer.loading
-            text: qsTr("Loading saved answer…")
-            color: Theme.muted
-            wrapMode: Text.Wrap
+            loading: visible
+            message: qsTr("Loading saved answer…")
         }
         Label {
             Layout.fillWidth: true
@@ -132,27 +133,25 @@ ScrollView {
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.fillHeight: true
             visible: pane.unavailable && !pane.answer.loading
             spacing: 8
 
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Saved Answer Unavailable")
-                color: Theme.text
-                font.weight: Font.DemiBold
-                Accessible.role: Accessible.Heading
-                wrapMode: Text.Wrap
+            Item {
+                Layout.fillHeight: true
             }
-            Label {
+            PanelState {
                 Layout.fillWidth: true
-                text: pane.answer.feedback || qsTr("No saved answer is available for this trace. It may have expired or been removed.")
-                textFormat: Text.PlainText
-                color: Theme.muted
-                wrapMode: Text.Wrap
+                message: qsTr("Saved Answer Unavailable")
+                detail: pane.answer.feedback || qsTr("No saved answer is available for this trace. It may have expired or been removed.")
             }
             ActionButton {
+                Layout.alignment: Qt.AlignHCenter
                 text: qsTr("Retry")
                 onClicked: pane.answer.reload() // qmllint disable compiler
+            }
+            Item {
+                Layout.fillHeight: true
             }
         }
     }

@@ -105,7 +105,7 @@ TraceDetailField RecordedAnswerDetails::describe(const openapi::FusionCandidate 
     const QLocale locale;
     QStringList heading{candidate.is_final_rank_Set()
                             ? tr("Fusion #%1").arg(locale.toString(candidate.getFinalRank()))
-                            : tr("Dropped at top-20 cutoff"),
+                            : tr("Below fusion cutoff"),
                         tr("Score #%1").arg(locale.toString(candidate.getScoreRank()))};
     if (candidate.isLexicalPromoted()) {
         heading.append(tr("Lexical promotion"));

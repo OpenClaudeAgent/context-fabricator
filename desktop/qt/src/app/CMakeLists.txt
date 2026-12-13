@@ -1,4 +1,4 @@
-qt_add_executable(ctxfab_qt MACOSX_BUNDLE main.cpp)
+qt_add_executable(ctxfab_qt MACOSX_BUNDLE main.cpp Application.cpp)
 target_link_libraries(ctxfab_qt PRIVATE ctxfab_qt_options ctxfab_qt_ui ctxfab_qt_uiplugin)
 set_target_properties(ctxfab_qt PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER org.contextfabricator.qt

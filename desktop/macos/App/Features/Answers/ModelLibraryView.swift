@@ -4,11 +4,11 @@ import DesktopFeature
 import Foundation
 import LocalAPI
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ModelLibraryView: View {
   @Environment(\.locale) private var locale
   let store: StoreOf<ModelLibrary>
+  let answers: StoreOf<Answers>
   let inferenceDirectory: URL
   let connection: Dashboard.Connection
   private var backendReady: Bool { connection == .ready }
@@ -42,9 +42,21 @@ struct ModelLibraryView: View {
     .task(id: backendReady) {
       if backendReady { await store.send(.observe).finish() }
     }
+    .onChange(of: installedAnswerProfiles, initial: true) {
+      if backendReady && installedAnswerProfiles != nil { answers.send(.loadModels) }
+    }
+    .onChange(of: store.setup.status?.selection) {
+      if backendReady { answers.send(.loadModels) }
+    }
     .onDisappear {
       store.send(.stopObserving)
       if store.showingDiscovery { store.send(.hub(.close)) }
+    }
+  }
+
+  private var installedAnswerProfiles: Set<String>? {
+    store.profiles.map {
+      Set($0.filter { $0.kind == .generation && $0.state == .installed }.map(\.profile))
     }
   }
 
@@ -139,8 +151,8 @@ struct ModelLibraryView: View {
           if store.profiles != nil { search }
           catalog
           storageSummary
-          runtimeControls
-          indexControls
+          ModelLibraryRuntimeControls(store: store, backendReady: backendReady)
+          ModelLibraryIndexControls(store: store) { confirmingIndexDeletion = true }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24)
@@ -230,6 +242,10 @@ struct ModelLibraryView: View {
         .foregroundStyle(.secondary)
         .accessibilityIdentifier("model-library-feedback")
     }
+    if backendReady, answers.modelFailureProfile == nil, let feedback = answers.modelFeedback {
+      Label(locale.localizedKey(feedback), systemImage: "exclamationmark.circle")
+        .foregroundStyle(.secondary)
+    }
   }
 
   private func catalogResults(_ profiles: [Components.Schemas.ModelDownload]) -> some View {
@@ -268,7 +284,7 @@ struct ModelLibraryView: View {
     headingID: String? = nil
   ) -> some View {
     if !models.isEmpty {
-      librarySection(title, headingID: headingID) {
+      ModelLibrarySection(title, headingID: headingID) {
         VStack(spacing: 0) {
           ForEach(models, id: \.profile) { model in
             if model.profile != models.first?.profile { Divider().padding(.horizontal, 12) }
@@ -277,7 +293,13 @@ struct ModelLibraryView: View {
               storage: store.storagePlan?.models.first { $0.profile == model.profile },
               requesting: store.pendingProfile == model.profile,
               requestPending: store.pendingProfile != nil,
-              requestFeedback: store.feedbackProfile == model.profile ? store.feedback : nil
+              requestFeedback: store.feedbackProfile == model.profile ? store.feedback : nil,
+              active: answers.models?.activeProfile == model.profile,
+              activating: answers.loadingModel == model.profile,
+              activationDisabled: !backendReady || answers.answerBusy || answers.modelSwitching,
+              activationFeedback: answers.modelFailureProfile == model.profile
+                ? answers.modelFeedback : nil,
+              activate: activationAction(for: model)
             ) {
               store.send(.install(model.profile))
             } pause: {
@@ -296,22 +318,11 @@ struct ModelLibraryView: View {
     }
   }
 
-  private func librarySection<Content: View>(
-    _ title: LocalizedStringKey, headingID: String? = nil, @ViewBuilder content: () -> Content
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title)
-        .font(.headline)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier(headingID ?? "")
-      content()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: .rect(cornerRadius: 8))
-        .overlay {
-          RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary)
-            .allowsHitTesting(false)
-        }
-    }
+  private func activationAction(for model: Components.Schemas.ModelDownload) -> (() -> Void)? {
+    guard model.state == .installed, model.kind == .generation,
+      answers.models?.profiles.contains(where: { $0.id == model.profile }) == true
+    else { return nil }
+    return { answers.send(.selectModel(model.profile)) }
   }
 
   @ViewBuilder private var storageSummary: some View {
@@ -334,138 +345,6 @@ struct ModelLibraryView: View {
 
   private func bytes(_ count: Int64) -> String {
     count.formatted(.byteCount(style: .file).locale(locale))
-  }
-
-  @ViewBuilder private var runtimeControls: some View {
-    if backendReady, let runtime = store.runtime, runtime.state != .unavailable {
-      librarySection("Local Runtime") {
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            if let engine = runtime.engine {
-              HStack(spacing: 8) {
-                Image(systemName: "cpu").accessibilityHidden(true)
-                Text(verbatim: engine.name)
-                  .accessibilityIdentifier("runtime-engine-name")
-              }
-            } else {
-              Label("Inference engine", systemImage: "cpu")
-            }
-            Spacer()
-            if store.runtimeRequestPending || runtime.state == .installing {
-              ProgressView().controlSize(.small)
-              Text("Installing…").foregroundStyle(.secondary)
-            } else if runtime.state == .ready {
-              if let engine = runtime.engine {
-                Text("Build \(engine.build)")
-                  .foregroundStyle(.secondary)
-                  .monospacedDigit()
-                  .accessibilityIdentifier("runtime-engine-build")
-              } else {
-                Text("Ready").foregroundStyle(.secondary)
-              }
-            } else {
-              if runtime.canDownload == true {
-                Button("Download Runtime") { store.send(.downloadRuntime) }
-                  .buttonStyle(.borderedProminent)
-              }
-              if runtime.archiveBytes != nil {
-                Button("Choose ZIP…", action: chooseRuntimeArchive)
-              }
-            }
-          }
-          if runtime.state != .ready, runtime.canDownload == true {
-            Text("Source: GitHub Releases").font(.caption).foregroundStyle(.secondary)
-          }
-          if runtime.state == .availableForInstall || runtime.state == .failed,
-            let plan = store.storagePlan?.runtime
-          {
-            if runtime.archiveBytes != nil {
-              Text(
-                "ZIP import peak: \(bytes(plan.localImport.peakBytes))"
-                  + (plan.localImport.fits ? "" : " · Insufficient available space")
-              )
-              .font(.caption).foregroundStyle(.secondary)
-            }
-            if runtime.canDownload == true, let hosted = plan.hostedDownload {
-              Text(
-                "Download peak: \(bytes(hosted.peakBytes))"
-                  + (hosted.fits ? "" : " · Insufficient available space")
-              )
-              .font(.caption).foregroundStyle(.secondary)
-            }
-          }
-          if let archiveBytes = runtime.archiveBytes {
-            Text("Runtime archive: \(bytes(archiveBytes))")
-              .font(.caption).foregroundStyle(.secondary)
-          }
-          if let error = store.runtimeFeedback ?? runtime.error {
-            Text(error).font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-      }
-    } else if backendReady, let error = store.runtimeStatusFeedback {
-      Label(error, systemImage: "exclamationmark.circle")
-        .font(.caption).foregroundStyle(.secondary)
-    }
-  }
-
-  @ViewBuilder private var indexControls: some View {
-    if let index = store.index {
-      librarySection("Embedding Index") {
-        VStack(alignment: .leading, spacing: 10) {
-          HStack {
-            Text("Semantic indexing").accessibilityHidden(true)
-            Spacer()
-            Toggle(
-              "Semantic indexing",
-              isOn: Binding(
-                get: { index.enabled },
-                set: { store.send(.setIndexEnabled($0)) }
-              )
-            )
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .accessibilityIdentifier("embedding-index-enabled")
-            .disabled(store.indexPending)
-          }
-          Divider()
-          HStack {
-            Text("Stored embeddings")
-            Spacer()
-            Button("Delete Index…", role: .destructive) { confirmingIndexDeletion = true }
-              .accessibilityIdentifier("embedding-index-delete")
-              .disabled(store.indexPending)
-          }
-          if let removal = store.indexRemoval {
-            let size = bytes(removal.value2.removedBytes)
-            Text(
-              "Removed \(removal.value2.removedVectors) vectors (\(size) of logical data). Disk space reclaimed may differ."
-            )
-            .font(.caption).foregroundStyle(.secondary)
-          } else if let feedback = store.indexFeedback ?? store.indexStatusFeedback {
-            Text(feedback).font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-      }
-    } else if let feedback = store.indexStatusFeedback ?? store.indexFeedback {
-      Label(feedback, systemImage: "exclamationmark.circle")
-        .font(.caption).foregroundStyle(.secondary)
-    }
-  }
-
-  private func chooseRuntimeArchive() {
-    let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.zip]
-    panel.allowsMultipleSelection = false
-    panel.canChooseDirectories = false
-    panel.message = locale.localized("Choose the trusted runtime release ZIP.")
-    if panel.runModal() == .OK, let url = panel.url {
-      store.send(.installRuntime(url.path))
-    }
   }
 
   private var transferActive: Bool {

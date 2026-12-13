@@ -11,6 +11,7 @@ GitHubRepositoryEntry::GitHubRepositoryEntry(const openapi::GitHubRepository &re
 GitHubRepositoryEntry::GitHubRepositoryEntry(const openapi::GitHubConfiguredRepository &repository)
     : GitHubRepositoryEntry(repository.getRepository()) {
     branch_ = repository.getBranch();
+    branchFiles_ = repository.getFeatures().isCurrentCode();
     collectionStatus_ = GitHubCollection(repository.getCodeCollection()).status();
     accessWarning_ = warningFor(repository);
 }

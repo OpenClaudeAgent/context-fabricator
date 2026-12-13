@@ -11,6 +11,13 @@ use crate::application::{
 };
 use crate::domain::model::{DownloadError, SetupRole, State};
 
+pub(crate) fn valid_selection_profile(profile: &str) -> bool {
+    (1..=128).contains(&profile.len())
+        && profile
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModels {

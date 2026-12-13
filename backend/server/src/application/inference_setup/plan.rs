@@ -6,7 +6,7 @@ use crate::application::{
     model_management::ModelManagement,
     runtime_setup::{RuntimeIdentity, RuntimePhase, RuntimeSetup},
 };
-use crate::domain::model::{Snapshot, State, staged_weight_peak};
+use crate::domain::model::{Artifact, Snapshot, State, staged_weight_peak};
 use ctxfab_inference::{PROFILE as EMBEDDING_PROFILE, generation::GENERATION_PROFILE};
 use std::fmt::Write as _;
 
@@ -106,42 +106,29 @@ pub async fn plan(
     downloads: &ModelManagement,
     mut selection: SetupSelection,
 ) -> Result<SetupPlan, PlanError> {
+    let snapshots = downloads
+        .snapshot()
+        .await
+        .map_err(|_| PlanError::Unavailable)?;
     let profile = selection
         .answer_profile
         .as_deref()
+        .or_else(|| {
+            snapshots
+                .iter()
+                .find(|snapshot| snapshot.preferred_for_setup == Some(true))
+                .map(|snapshot| snapshot.profile.as_ref())
+        })
         .unwrap_or(GENERATION_PROFILE)
         .to_owned();
     selection.answer_profile = Some(profile.clone());
-    let answer_artifact = downloads
-        .setup_answer(&profile)
-        .map_err(|error| match error {
-            crate::domain::model::DownloadError::UnknownProfile => PlanError::InvalidSelection,
-            _ => PlanError::Unavailable,
-        })?;
-    let embedding_artifact = match (selection.embedding, selection.embedding_profile.as_deref()) {
-        (true, profile) => Some(
-            downloads
-                .setup_embedding(profile.unwrap_or(EMBEDDING_PROFILE))
-                .map_err(|error| match error {
-                    crate::domain::model::DownloadError::UnknownProfile => {
-                        PlanError::InvalidSelection
-                    }
-                    _ => PlanError::Unavailable,
-                })?,
-        ),
-        (false, None) => None,
-        _ => return Err(PlanError::InvalidSelection),
-    };
+    let (answer_artifact, embedding_artifact) = setup_artifacts(downloads, &selection, &profile)?;
     selection.embedding_profile = embedding_artifact
         .as_ref()
         .map(|artifact| artifact.profile.to_string());
     let status = runtime.status();
     let runtime_required = !matches!(status.state, RuntimePhase::Ready);
     let identity = runtime.identity().ok_or(PlanError::Unavailable)?;
-    let snapshots = downloads
-        .snapshot()
-        .await
-        .map_err(|_| PlanError::Unavailable)?;
     let answer = snapshots
         .iter()
         .find(|model| model.profile == profile)
@@ -202,6 +189,34 @@ pub async fn plan(
         embedding_installed: embedding.map(|model| model.state == State::Installed),
         blocker: blocker.map(str::to_owned),
     })
+}
+
+fn setup_artifacts(
+    downloads: &ModelManagement,
+    selection: &SetupSelection,
+    profile: &str,
+) -> Result<(Artifact, Option<Artifact>), PlanError> {
+    let answer_artifact = downloads
+        .setup_answer(profile)
+        .map_err(|error| match error {
+            crate::domain::model::DownloadError::UnknownProfile => PlanError::InvalidSelection,
+            _ => PlanError::Unavailable,
+        })?;
+    let embedding_artifact = match (selection.embedding, selection.embedding_profile.as_deref()) {
+        (true, profile) => Some(
+            downloads
+                .setup_embedding(profile.unwrap_or(EMBEDDING_PROFILE))
+                .map_err(|error| match error {
+                    crate::domain::model::DownloadError::UnknownProfile => {
+                        PlanError::InvalidSelection
+                    }
+                    _ => PlanError::Unavailable,
+                })?,
+        ),
+        (false, None) => None,
+        _ => return Err(PlanError::InvalidSelection),
+    };
+    Ok((answer_artifact, embedding_artifact))
 }
 
 struct Estimates {
@@ -386,6 +401,18 @@ mod tests {
         path::{Path, PathBuf},
         sync::Arc,
     };
+    struct RuntimeAvailability(bool);
+
+    impl crate::application::runtime_setup::RuntimePublication for RuntimeAvailability {
+        fn is_available(&self) -> bool {
+            self.0
+        }
+
+        fn publish(&self, binary: PathBuf) -> Result<(), PathBuf> {
+            Err(binary)
+        }
+    }
+
     struct FakePackage;
     impl Package for FakePackage {
         fn archive_bytes(&self) -> u64 {
@@ -457,10 +484,7 @@ mod tests {
     #[tokio::test]
     async fn preinstalled_engine_sets_up_only_verified_weights()
     -> Result<(), Box<dyn std::error::Error>> {
-        let runtime = Arc::new(ctxfab_inference::supervisor::Runtime::default());
-        runtime
-            .publish(std::env::current_exe()?)
-            .map_err(|_| "fixture executable was unavailable")?;
+        let runtime = Arc::new(RuntimeAvailability(true));
         let setup = RuntimeSetup::bundled(runtime.clone(), "bundled-runtime-a".into());
         let downloads = ModelManagement::new(
             vec![
@@ -506,7 +530,7 @@ mod tests {
         );
         let runtime = RuntimeSetup::new(
             Box::new(FakePackage),
-            Arc::new(ctxfab_inference::supervisor::Runtime::default()),
+            Arc::new(RuntimeAvailability(false)),
             || {},
         );
         let capacity = StorageCapacity {
@@ -580,6 +604,7 @@ mod tests {
             kind: None,
             source: None,
             setup_role: None,
+            preferred_for_setup: None,
             deletion_block: None,
             state: State::Paused,
             installation_stage: None,

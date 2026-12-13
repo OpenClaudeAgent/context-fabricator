@@ -18,6 +18,7 @@ Item {
     }
 
     required property Diagnostics diagnostics
+    required property Overview overview
     required property DiagnosticLogs logs
     required property DiagnosticAnswerRequests requests
     required property AnswerUsageModel usage
@@ -33,7 +34,16 @@ Item {
     readonly property DiagnosticLogs pagedFeed: inRequests ? requests.feed : logs
     readonly property bool inUsage: selectedDiagnosticTab === DiagnosticsPage.Usage
     readonly property bool usageActive: visible && inUsage
+    readonly property bool trafficActive: visible && selectedDiagnosticTab === DiagnosticsPage.Metrics
     signal traceRequested(string traceId, string spanId)
+
+    Timer {
+        running: page.trafficActive
+        repeat: true
+        triggeredOnStart: true
+        interval: 8000
+        onTriggered: page.overview.refresh() // qmllint disable compiler
+    }
 
     onRequestsActiveChanged: requests.feed.setActive(requestsActive) // qmllint disable compiler
     onLogsActiveChanged: logs.setActive(logsActive) // qmllint disable compiler
@@ -226,6 +236,39 @@ Item {
                     }
                 }
 
+                SurfaceGroup {
+                    Layout.fillWidth: true
+                    visible: page.trafficActive && page.overview.ready
+                    title: qsTr("Outbound traffic")
+
+                    contentItem: ColumnLayout {
+                        spacing: 6
+
+                        MetricRow {
+                            title: qsTr("Outbound attempts")
+                            value: page.overview.outboundAttempts.toLocaleString(Qt.locale(), "f", 0)
+                        }
+                        SurfaceDivider {
+                            visible: pendingOutcomes.visible
+                        }
+                        MetricRow {
+                            id: pendingOutcomes
+                            title: qsTr("Pending outcomes")
+                            value: page.overview.pendingOutcomes
+                            visible: value.length > 0
+                        }
+                        SurfaceDivider {
+                            visible: uncertainOutcomes.visible
+                        }
+                        MetricRow {
+                            id: uncertainOutcomes
+                            title: qsTr("Uncertain outcomes")
+                            value: page.overview.uncertainOutcomes
+                            visible: value.length > 0
+                        }
+                    }
+                }
+
                 CheckBox {
                     id: backgroundChecks
 
@@ -275,6 +318,15 @@ Item {
                 delegate: requestDelegate
                 feed: page.requests.feed
                 loadMoreLabel: qsTr("Load Older Requests")
+                stateLoading: page.requests.feed.busy
+                stateMessage: {
+                    if (page.requests.latestTraceId !== "" || page.requests.pending || count > 0 || page.requests.feed.hasMore)
+                        return "";
+                    if (stateLoading)
+                        return qsTr("Loading requests…");
+                    return page.requests.feed.ready && page.requests.feed.feedback === "" ? qsTr("No Answer Requests Yet") : qsTr("Requests Unavailable");
+                }
+                stateDetail: stateMessage === qsTr("No Answer Requests Yet") ? qsTr("Send a question in Answers or run ctxfab ask.") : ""
                 sectionHeader: DiagnosticRequestsHeader {
                     requests: page.requests
                     recordCount: requestPane.count
@@ -291,6 +343,21 @@ Item {
                 delegate: logDelegate
                 feed: page.logs
                 loadMoreLabel: qsTr("Load more logs")
+                stateLoading: page.logs.busy
+                stateMessage: {
+                    if (count > 0 || page.logs.hasMore || page.logs.events.length > 0)
+                        return "";
+                    if (stateLoading)
+                        return qsTr("Loading logs…");
+                    if (!page.logs.ready)
+                        return qsTr("Logs Unavailable");
+                    if (page.logs.feedback !== "")
+                        return qsTr("Couldn’t Load Logs");
+                    if (page.logs.query.trim() !== "")
+                        return qsTr("No logs match this search");
+                    return page.logs.allLevels ? qsTr("No Logs Yet") : qsTr("No Logs at This Level");
+                }
+                stateDetail: page.logs.feedback
                 sectionHeader: DiagnosticLogsHeader {
                     logs: page.logs
                     recordCount: logPane.count
@@ -302,6 +369,8 @@ Item {
 
                 model: page.usage.groups
                 delegate: usageDelegate
+                stateLoading: page.usage.busy
+                stateMessage: count > 0 ? "" : stateLoading ? qsTr("Loading answer usage…") : page.usage.ready && page.usage.feedback === "" ? qsTr("No Answer Usage Yet") : qsTr("Answer Usage Unavailable")
                 sectionHeader: AnswerUsageHeader {
                     usage: page.usage
                     groupCount: usagePane.count
@@ -312,6 +381,19 @@ Item {
                 id: signalPane
 
                 sectionHeader: page.selectedDiagnosticTab === DiagnosticsPage.Storage ? storage : signals
+                stateLoading: page.diagnostics.busy
+                stateMessage: {
+                    if (page.selectedDiagnosticTab === DiagnosticsPage.Storage)
+                        return page.diagnostics.ready ? "" : stateLoading ? qsTr("Loading diagnostics…") : qsTr("Storage Unavailable");
+                    const metrics = page.selectedDiagnosticTab === DiagnosticsPage.Metrics;
+                    if ((metrics ? page.diagnostics.metrics.length : page.diagnostics.traces.length) > 0)
+                        return "";
+                    if (stateLoading)
+                        return qsTr("Loading diagnostics…");
+                    if (!page.diagnostics.ready)
+                        return qsTr("Diagnostics unavailable");
+                    return metrics ? qsTr("No metrics match this filter") : qsTr("No recorded spans match this filter");
+                }
 
                 Connections {
                     target: page
@@ -423,6 +505,9 @@ Item {
         required property Component sectionHeader
         property DiagnosticLogs feed: null
         property string loadMoreLabel
+        property string stateMessage
+        property string stateDetail
+        property bool stateLoading
         property int previousRecordCount: 0
 
         clip: true
@@ -439,6 +524,17 @@ Item {
             if (previousRecordCount === 0 && count > 0)
                 Qt.callLater(positionViewAtBeginning);
             previousRecordCount = count;
+        }
+
+        PanelState {
+            parent: list
+            anchors.fill: parent
+            anchors.topMargin: Math.min(list.height, list.headerItem?.height ?? 0)
+            objectName: "diagnosticsPanelState"
+            message: list.stateMessage
+            detail: list.stateDetail
+            loading: list.stateLoading
+            visible: message !== ""
         }
 
         header: Item {
@@ -528,87 +624,9 @@ Item {
         onAccepted: page.diagnostics.saveSnapshot(selectedFile) // qmllint disable compiler
     }
 
-    SurfaceDialog {
+    DiagnosticTraceLookup {
         id: lookup
 
-        property string pendingId
-        readonly property string normalizedId: traceInput.text.trim().toLowerCase()
-        readonly property bool validId: /^[a-f0-9]{32}$/.test(normalizedId)
-
-        function submit(): void {
-            if (validId) {
-                pendingId = normalizedId;
-                accept();
-            }
-        }
-
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(320, parent.width - 32)
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        horizontalPadding: 14
-        topPadding: 0
-        bottomPadding: 0
-        title: qsTr("Open Trace")
-        objectName: "diagnosticTraceLookup"
-
-        onAboutToShow: {
-            traceInput.clear();
-            pendingId = "";
-        }
-        onOpened: traceInput.forceActiveFocus()
-        onClosed: {
-            if (pendingId !== "")
-                page.traceRequested(pendingId, "");
-        }
-
-        header: Label {
-            text: lookup.title
-            color: Theme.text
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-            padding: 14
-            bottomPadding: 8
-            Accessible.role: Accessible.Heading
-        }
-
-        background: Rectangle {
-            color: Theme.surface
-            border.color: Theme.outline
-            radius: 16
-        }
-
-        contentItem: SurfaceInput {
-            id: traceInput
-
-            objectName: "diagnosticTraceId"
-            placeholderText: qsTr("Trace ID")
-            Accessible.name: placeholderText
-            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhPreferLatin
-            onAccepted: lookup.submit()
-        }
-
-        footer: DialogActions {
-            padding: 14
-            topPadding: 10
-            background: null
-
-            ActionButton {
-                objectName: "cancelDiagnosticTrace"
-                text: qsTr("Cancel")
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: lookup.reject()
-            }
-
-            ActionButton {
-                objectName: "confirmOpenDiagnosticTrace"
-                text: qsTr("Open")
-                highlighted: true
-                enabled: lookup.validId
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: lookup.submit()
-            }
-        }
+        onTraceSelected: traceId => page.traceRequested(traceId, "")
     }
 }

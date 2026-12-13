@@ -131,7 +131,7 @@ public struct ModelLibrary {
     case deletionRejected(String, String)
   }
 
-  private enum Cancellation: Hashable { case observation, runtimeObservation }
+  enum Cancellation: Hashable { case observation, runtimeObservation }
 
   private let client: ModelLibraryClient
   @Dependency(\.continuousClock) private var clock
@@ -163,52 +163,9 @@ public struct ModelLibrary {
         state.catalogFeedback = nil
         return .merge(
           observe(), observeRuntime(), client.setup == nil ? .none : .send(.setup(.observe)))
-      case .indexLoaded(let index):
-        if !state.indexPending {
-          state.index = index
-          state.indexStatusFeedback = nil
-        }
-        return .none
-      case .indexFailed(let message):
-        if !state.indexPending { state.indexStatusFeedback = message }
-        return .none
-      case .setIndexEnabled(let enabled):
-        guard !state.indexPending, let index = state.index, index.enabled != enabled,
-          let update = client.setIndexEnabled
-        else { return .none }
-        state.indexPending = true
-        state.indexFeedback = nil
-        state.indexRemoval = nil
-        return .run { send in
-          do { await send(.indexUpdated(try await update(enabled))) } catch {
-            await send(.indexRequestFailed(error.localizedDescription))
-          }
-        }
-      case .deleteIndex:
-        guard !state.indexPending, state.index != nil, let delete = client.deleteIndex else {
-          return .none
-        }
-        state.indexPending = true
-        state.indexFeedback = nil
-        state.indexRemoval = nil
-        return .run { send in
-          do { await send(.indexDeleted(try await delete())) } catch {
-            await send(.indexRequestFailed(error.localizedDescription))
-          }
-        }
-      case .indexUpdated(let index):
-        state.indexPending = false
-        state.index = index
-        return .none
-      case .indexDeleted(let deletion):
-        state.indexPending = false
-        state.index = deletion.value1
-        state.indexRemoval = deletion
-        return .none
-      case .indexRequestFailed(let message):
-        state.indexPending = false
-        state.indexFeedback = message
-        return .none
+      case .indexLoaded, .indexFailed, .setIndexEnabled, .deleteIndex, .indexUpdated,
+        .indexDeleted, .indexRequestFailed:
+        return Self.reduceIndex(&state, action, client: client)
       case .storageLoaded(let plan):
         state.storagePlan = plan
         state.storageFeedback = nil
@@ -217,49 +174,9 @@ public struct ModelLibrary {
         state.storagePlan = nil
         state.storageFeedback = message
         return .none
-      case .runtimeLoaded(let runtime):
-        state.runtime = runtime
-        state.runtimeStatusFeedback = nil
-        return .none
-      case .runtimeFailed(let message):
-        state.runtimeStatusFeedback = message
-        return .none
-      case .runtimeInstallCompleted(let runtime):
-        state.runtimeRequestPending = false
-        state.runtime = runtime
-        state.runtimeFeedback = nil
-        return state.isObserving ? observeRuntime() : .none
-      case .runtimeInstallFailed(let message):
-        state.runtimeRequestPending = false
-        state.runtimeFeedback = message
-        return state.isObserving ? observeRuntime() : .none
-      case .installRuntime(let path):
-        guard !state.runtimeRequestPending, let runtime = state.runtime,
-          runtime.state == .availableForInstall || runtime.state == .failed,
-          let install = client.installRuntime
-        else { return .none }
-        state.runtimeRequestPending = true
-        state.runtimeFeedback = nil
-        let request: EffectOf<Self> = .run { send in
-          do { await send(.runtimeInstallCompleted(try await install(path))) } catch {
-            await send(.runtimeInstallFailed(error.localizedDescription))
-          }
-        }
-        return .merge(.cancel(id: Cancellation.runtimeObservation), request)
-      case .downloadRuntime:
-        guard !state.runtimeRequestPending, let runtime = state.runtime,
-          runtime.canDownload == true,
-          runtime.state == .availableForInstall || runtime.state == .failed,
-          let download = client.downloadRuntime
-        else { return .none }
-        state.runtimeRequestPending = true
-        state.runtimeFeedback = nil
-        let request: EffectOf<Self> = .run { send in
-          do { await send(.runtimeInstallCompleted(try await download())) } catch {
-            await send(.runtimeInstallFailed(error.localizedDescription))
-          }
-        }
-        return .merge(.cancel(id: Cancellation.runtimeObservation), request)
+      case .runtimeLoaded, .runtimeFailed, .runtimeInstallCompleted, .runtimeInstallFailed,
+        .installRuntime, .downloadRuntime:
+        return Self.reduceRuntime(&state, action, client: client, observe: observeRuntime)
       case .stopObserving:
         state.isObserving = false
         state.profiles = nil
@@ -278,99 +195,6 @@ public struct ModelLibrary {
         return .merge(
           .cancel(id: Cancellation.observation), .cancel(id: Cancellation.runtimeObservation),
           client.setup == nil ? .none : .send(.setup(.stop)))
-      case .install(let profile):
-        guard state.pendingProfile == nil,
-          let model = state.profiles?.first(where: {
-            $0.profile == profile
-          }), model.state == .notInstalled || model.state == .failed
-        else { return .none }
-        state.pendingProfile = profile
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return install(profile)
-      case .pause(let profile):
-        guard state.pendingProfile == nil,
-          state.profiles?.contains(where: { $0.profile == profile && $0.state == .installing })
-            == true
-        else { return .none }
-        state.pendingProfile = profile
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return control(profile, action: client.pause)
-      case .resume(let profile):
-        guard state.pendingProfile == nil,
-          state.profiles?.contains(where: {
-            $0.profile == profile && ($0.state == .paused || $0.state == .interrupted)
-          }) == true
-        else { return .none }
-        state.pendingProfile = profile
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return control(profile, action: client.resume)
-      case .discardPartial(let profile):
-        guard state.pendingProfile == nil,
-          state.profiles?.contains(where: {
-            $0.profile == profile && ($0.state == .paused || $0.state == .interrupted)
-          }) == true
-        else { return .none }
-        state.pendingProfile = profile
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return control(profile, action: client.discard)
-      case .prepareRemoval(let profile):
-        guard state.pendingProfile == nil,
-          let model = state.profiles?.first(where: { $0.profile == profile }),
-          model.state == .installed, model.deletionBlock == nil,
-          let plan = client.removalPlan
-        else { return .none }
-        state.pendingProfile = profile
-        return .run { send in
-          do { await send(.removalPlanLoaded(try await plan(profile))) } catch {
-            await send(.deletionRejected(profile, error.localizedDescription))
-          }
-        }
-      case .removalPlanLoaded(let plan):
-        guard state.pendingProfile == plan.profile else { return .none }
-        state.pendingProfile = nil
-        state.removalPlan = plan
-        return .none
-      case .cancelRemoval:
-        state.removalPlan = nil
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return .none
-      case .confirmRemoval:
-        guard let plan = state.removalPlan, state.pendingProfile == nil,
-          let delete = client.deleteConfirmed
-        else { return .none }
-        state.removalPlan = nil
-        state.feedback = nil
-        state.feedbackProfile = nil
-        state.pendingProfile = plan.profile
-        return .run { send in
-          do {
-            try await delete(plan.profile, plan.identity)
-            await send(.deletionCompleted(plan.profile))
-          } catch is ModelRemovalConflict {
-            await send(.removalConflict(plan.profile))
-          } catch {
-            await send(.deletionRejected(plan.profile, error.localizedDescription))
-          }
-        }
-      case .removalConflict(let profile):
-        state.pendingProfile = nil
-        state.feedbackProfile = nil
-        state.feedback = "The model changed. Review the updated removal plan."
-        return .send(.prepareRemoval(profile))
-      case .delete(let profile):
-        guard state.pendingProfile == nil,
-          let model = state.profiles?.first(where: { $0.profile == profile }),
-          model.state == .installed, model.deletionBlock == nil
-        else { return .none }
-        state.pendingProfile = profile
-        state.feedback = nil
-        state.feedbackProfile = nil
-        return delete(profile)
       case .catalogLoaded(let profiles):
         state.catalogFeedback = nil
         state.profiles = profiles
@@ -390,42 +214,10 @@ public struct ModelLibrary {
         }
         state.acceptedProfile = profile
         return observe()
-      case .installationRejected(let profile, let message):
-        guard state.pendingProfile == profile else { return .none }
-        state.pendingProfile = nil
-        state.feedbackProfile = profile
-        state.feedback = message
-        return .none
-      case .deletionRejected(let profile, let message):
-        guard state.pendingProfile == profile else { return .none }
-        state.pendingProfile = nil
-        state.feedbackProfile = nil
-        state.feedback = message
-        return .none
-      }
-    }
-  }
-
-  private func control(_ profile: String, action: @escaping ModelLibraryClient.Install) -> EffectOf<
-    Self
-  > {
-    .run { send in
-      do {
-        try await action(profile)
-        await send(.installationAccepted(profile))
-      } catch {
-        await send(.installationRejected(profile, error.localizedDescription))
-      }
-    }
-  }
-
-  private func delete(_ profile: String) -> EffectOf<Self> {
-    .run { [client] send in
-      do {
-        try await client.delete(profile)
-        await send(.deletionCompleted(profile))
-      } catch {
-        await send(.deletionRejected(profile, error.localizedDescription))
+      case .install, .pause, .resume, .discardPartial, .prepareRemoval, .removalPlanLoaded,
+        .cancelRemoval, .confirmRemoval, .removalConflict, .delete, .installationRejected,
+        .deletionRejected:
+        return Self.reduceCommands(&state, action, client: client)
       }
     }
   }
@@ -488,16 +280,5 @@ public struct ModelLibrary {
       }
     }
     .cancellable(id: Cancellation.observation, cancelInFlight: true)
-  }
-
-  private func install(_ profile: String) -> EffectOf<Self> {
-    .run { [client] send in
-      do {
-        try await client.install(profile)
-        await send(.installationAccepted(profile))
-      } catch {
-        await send(.installationRejected(profile, error.localizedDescription))
-      }
-    }
   }
 }

@@ -11,8 +11,13 @@ use crate::application::artifact_storage::StorageReport;
 use crate::application::inference_setup::InferenceSetup;
 use crate::application::runtime_setup::RuntimeSetup;
 use crate::application::{
-    answer_history::Journal, answers::Answers, github::GitHub, model_management::ModelManagement,
-    ports::Repository, retrieval::Retrieval, telemetry::Telemetry,
+    answer_history::Journal,
+    answers::{Answers, active::ActiveAnswers, benchmark::storage::BenchmarkStorage},
+    github::GitHub,
+    model_management::ModelManagement,
+    ports::Repository,
+    retrieval::Retrieval,
+    telemetry::Telemetry,
 };
 use crate::runtime::scheduler::Refresh;
 
@@ -42,19 +47,18 @@ struct Api {
     fixture: Option<Refresh>,
     retrieval: Option<Arc<Retrieval>>,
     answers: Option<Arc<Answers>>,
+    active_answers: ActiveAnswers,
     answer_history: Option<Arc<dyn Journal>>,
     downloads: Option<Arc<ModelManagement>>,
     runtime_setup: Option<Arc<RuntimeSetup>>,
     artifact_storage: Option<Arc<dyn StorageReport>>,
     inference_setup: Option<Arc<InferenceSetup>>,
     github: Option<Arc<GitHub>>,
-    benchmark_actions: Option<std::path::PathBuf>,
-    benchmark_corpus: answers::benchmark::Shared,
+    benchmark_storage: BenchmarkStorage,
+    benchmark_preparations: crate::application::answers::benchmark::preparation::Preparations,
 }
 
-pub fn router(repository: Arc<dyn Repository>, token: &str) -> Router {
-    router_with_services(repository, token, Services::default())
-}
+pub use crate::api_composition::{router, router_with_benchmark_storage, router_with_services};
 
 #[derive(Default)]
 pub struct Services {
@@ -71,10 +75,13 @@ pub struct Services {
     pub benchmark_directory: Option<std::path::PathBuf>,
 }
 
-pub fn router_with_services(
+pub(crate) fn build_router(
     repository: Arc<dyn Repository>,
     token: &str,
     services: Services,
+    benchmark_storage: BenchmarkStorage,
+    active_answers: ActiveAnswers,
+    benchmark_preparations: crate::application::answers::benchmark::preparation::Preparations,
 ) -> Router {
     let state = Api {
         repository,
@@ -83,17 +90,15 @@ pub fn router_with_services(
         fixture: services.fixture,
         retrieval: services.retrieval,
         answers: services.answers,
+        active_answers,
         answer_history: services.answer_history,
         downloads: services.downloads,
         runtime_setup: services.runtime_setup,
         artifact_storage: services.artifact_storage,
         inference_setup: services.inference_setup,
         github: services.github,
-        benchmark_actions: services
-            .benchmark_directory
-            .as_ref()
-            .map(|root| root.join("actions")),
-        benchmark_corpus: answers::benchmark::Cache::shared(services.benchmark_directory),
+        benchmark_storage,
+        benchmark_preparations,
     };
     let router = Router::new()
         .merge(answer_history::routes())

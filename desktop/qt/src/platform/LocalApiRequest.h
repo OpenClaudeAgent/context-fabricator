@@ -19,6 +19,7 @@ class LocalApiRequest final {
     ~LocalApiRequest();
 
     openapi::DefaultApi *begin(const Session &session, std::optional<int> timeoutMs = {});
+    [[nodiscard]] bool active() const { return request_ != nullptr; }
     void cancel();
 
     static QString rejection(const openapi::HttpRequestWorker &worker, const QString &fallback);

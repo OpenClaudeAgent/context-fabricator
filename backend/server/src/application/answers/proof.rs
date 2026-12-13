@@ -3,9 +3,10 @@
 use ctxfab_inference::generation::GenerationAttempt;
 
 use super::{
-    AnswerError, Answers, Citation, Draft, Event, Excerpt, GenerationEvidence, ModelContext,
-    Observer, Request, SearchQuery, Stage, TraceLink, VerifiedQuote, json, linked, mixed,
-    observe_generation, quantities,
+    AnswerError, AnswerPhase, AnswerRequest, Answers, Citation, Draft, Event, Excerpt,
+    GenerationEvidence, ModelContext, Request, SearchQuery, Stage, VerifiedQuote,
+    context::code_windows::{CodeWindow, code_passage},
+    json, linked, observe_generation, quantities,
 };
 
 pub(super) struct Proof {
@@ -29,8 +30,7 @@ impl Answers {
         request: &Request<'_>,
         head: &Excerpt,
         language: &str,
-        observer: Option<&dyn Observer>,
-        trace: Option<TraceLink>,
+        metadata: &AnswerRequest<'_>,
     ) -> Result<Outcome, AnswerError> {
         let Some(usage) = linked::find(self, head)? else {
             return Ok(Outcome::Skipped);
@@ -38,6 +38,8 @@ impl Answers {
         let Some(prompt) = prompt(query, language, head, &usage) else {
             return Ok(Outcome::Skipped);
         };
+        let (observer, trace) = (metadata.observer, metadata.trace);
+        (metadata.report_phase)(AnswerPhase::Generating);
         let GenerationAttempt::Completed(result) = observe_generation(
             observer,
             trace,
@@ -47,6 +49,7 @@ impl Answers {
         else {
             return Ok(Outcome::Unsupported);
         };
+        (metadata.report_phase)(AnswerPhase::Verifying);
         let draft = result.draft;
         let Some(quotes) = verify_shapes(head, &usage, &draft) else {
             return Ok(Outcome::Unsupported);
@@ -85,20 +88,16 @@ fn prompt(
     declaration: &Excerpt,
     usage: &linked::LinkedUsage,
 ) -> Option<String> {
-    let mut head = mixed::code_passage(declaration);
+    let mut head = code_passage(declaration);
     head["id"] = json!(1);
-    let location = usage.excerpt.evidence.location.as_ref()?;
-    let source = &usage.excerpt.text;
-    let shown = source
+    let shown = usage
+        .excerpt
+        .text
         .get(usage.visible.clone())?
         .trim_end_matches(['\r', '\n']);
-    let before = source.get(..usage.visible.start)?.matches('\n').count();
-    let first = location
-        .start_line
-        .checked_add(u32::try_from(before).ok()?)?;
-    let last = first.checked_add(u32::try_from(shown.matches('\n').count()).ok()?)?;
-    let use_site = json!({"id":2,"kind":"current","text":shown,"source":{
-        "path":location.path,"revision":usage.excerpt.evidence.revision,"startLine":first,"endLine":last}});
+    let span = usage.visible.start..usage.visible.start + shown.len();
+    let mut use_site = CodeWindow::new(&usage.excerpt, span)?.render();
+    use_site["id"] = json!(2);
     Some(
         json!({"question":query.original(),"answerLanguage":language,"passages":[head,use_site]})
             .to_string()
@@ -176,10 +175,12 @@ mod tests {
             answer: "1 seconde".into(),
             citations: vec![
                 Reference {
+                    byte_span: None,
                     passage: 1,
                     quote: declaration.into(),
                 },
                 Reference {
+                    byte_span: None,
                     passage: 2,
                     quote: statement.trim().into(),
                 },

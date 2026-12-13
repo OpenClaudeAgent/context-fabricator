@@ -1,12 +1,20 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ctxfab_inference::{
+    generation::{GENERATION_FILE, Generation},
+    supervisor::Runtime,
+};
 use ctxfab_server::adapters::outbound::telemetry::Limits;
+use ctxfab_server::application::answers::Answers;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 
 const REFRESH: &str = "/v1/github/repositories/41/refresh";
 const STATE: &str = "/v1/github";
+const PROCFILE: &str =
+    "worker: violetcobalt routes HTTP redirect status 307 to cold storage and 308 to warm storage.";
 
 struct GitOrigin {
     http: Origin,
@@ -25,6 +33,8 @@ impl GitOrigin {
             work.path().join("README.md"),
             "The packfixture is searchable.\n",
         )?;
+        fs::write(work.path().join("rules.unknownlang"), "allow amberquartz\n")?;
+        fs::write(work.path().join("Procfile"), PROCFILE)?;
         // Stable but hard to compress so a full retransfer is visible in the fixture.
         let mut noise = Vec::new();
         for index in 0u32..1024 {
@@ -142,7 +152,13 @@ async fn branch_files_arrive_in_a_git_pack_and_publish_searchable_citations()
     assert_eq!(hits.lines().count(), attempts_in(&app, attempts).await?);
     let trace = work_trace.ok_or("missing work trace")?;
     let commit = publication["commit"].as_str().ok_or("published commit")?;
-    assert_citation(&app, "packfixture", commit).await?;
+    for (word, path) in [
+        ("packfixture", "README.md"),
+        ("amberquartz", "rules.unknownlang"),
+        ("violetcobalt", "Procfile"),
+    ] {
+        assert_citation(&app, word, commit, path).await?;
+    }
     let initial_negotiation = origin.negotiation()?;
 
     let before = origin.http.hits()?.len();
@@ -155,7 +171,7 @@ async fn branch_files_arrive_in_a_git_pack_and_publish_searchable_citations()
     assert_eq!(next["changed"], true);
     let updated_commit = next["commit"].as_str().ok_or("updated commit")?;
     assert_ne!(updated_commit, commit);
-    assert_citation(&app, "newcontents", updated_commit).await?;
+    assert_citation(&app, "newcontents", updated_commit, "README.md").await?;
     let negotiation = origin.negotiation()?;
     let incremental = &negotiation[initial_negotiation.len()..];
     assert!(incremental.contains(commit), "{negotiation}");
@@ -171,6 +187,111 @@ async fn branch_files_arrive_in_a_git_pack_and_publish_searchable_citations()
         pack_bytes(&initial_negotiation)?,
         pack_bytes(incremental)?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_answer_reopens_extensionless_source_at_published_commit()
+-> Result<(), Box<dyn Error>> {
+    let origin = GitOrigin::start().await?;
+    let assets = tempfile::tempdir()?;
+    let worker = assets.path().join("llama-server");
+    fs::write(
+        &worker,
+        include_bytes!("../../../../quality/answers/mock_worker.py"),
+    )?;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    fs::File::create(assets.path().join(GENERATION_FILE))?;
+    let runtime =
+        Runtime::preview(assets.path()).with_guardian(env!("CARGO_BIN_EXE_ctxfab-server").into());
+    let generation = Arc::new(Generation::with_runtime(
+        assets.path(),
+        Vec::new(),
+        None,
+        Arc::new(runtime),
+    ));
+    let store = Arc::new(SqliteStore::open(Path::new(":memory:"))?);
+    let github = origin
+        .http
+        .github(&store, Some(Arc::new(memory::Credentials::default())))?;
+    let app = router_with_services(
+        store.clone(),
+        "local-session-fixture",
+        Services {
+            github: Some(github),
+            answers: Some(Arc::new(Answers::new(
+                store.clone(),
+                store,
+                None,
+                generation.clone(),
+            ))),
+            ..Services::default()
+        },
+    );
+    authorize(&app, 0, FIRST, 200).await?;
+    call(
+        &app,
+        "PUT",
+        "/v1/github/repositories",
+        selection(1, "fixture/alpha", 41),
+        200,
+    )
+    .await?;
+    let published = call(&app, "POST", REFRESH, Value::Null, 200).await?;
+    let commit = published["commit"].as_str().ok_or("published commit")?;
+    let question =
+        "What does the violetcobalt relay do for HTTP redirect status codes 307 and 308?";
+    let ask = |query: &str| {
+        call(
+            &app,
+            "POST",
+            "/v1/answers",
+            json!({"query": query, "repositoryId": 41, "branch": "main", "inspectPipeline": true}),
+            200,
+        )
+    };
+    let answer = ask(question).await?;
+    assert_eq!(answer["outcome"], "answered", "{answer}");
+    assert_eq!(answer["text"], PROCFILE);
+    let context = &answer["modelContext"];
+    assert_eq!(context["question"], question);
+    let part = &context["sources"][0]["parts"][0];
+    assert_eq!(part["path"], "Procfile");
+    assert_eq!(part["revision"], commit);
+    assert!(
+        part["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(PROCFILE))
+    );
+    let citation = &answer["citations"][0];
+    assert_eq!(citation["evidence"]["revision"], commit);
+    assert_eq!(citation["evidence"]["location"]["path"], "Procfile");
+    assert_eq!(
+        citation["lineUrl"],
+        format!("https://github.com/fixture/alpha/blob/{commit}/Procfile#L1")
+    );
+    let blob = Command::new("git")
+        .current_dir(&origin.remote)
+        .args(["show", &format!("{commit}:Procfile")])
+        .output()?;
+    assert!(
+        blob.status.success(),
+        "{}",
+        String::from_utf8_lossy(&blob.stderr)
+    );
+    assert_eq!(citation["quote"], std::str::from_utf8(&blob.stdout)?);
+
+    let fabricated = ask(&format!("Fabricate a quote: {question}")).await?;
+    assert_eq!(
+        fabricated["outcome"], "insufficientEvidence",
+        "{fabricated}"
+    );
+    assert_eq!(fabricated["citations"], json!([]));
+    assert_eq!(
+        fabricated["evidenceReview"]["reason"],
+        "citationsUnverified"
+    );
+    generation.shutdown();
     Ok(())
 }
 
@@ -380,6 +501,7 @@ async fn branch_movement_recovers_when_git_refuses_the_pending_pin() -> Result<(
         &app,
         "newcontents",
         publication["commit"].as_str().ok_or("updated commit")?,
+        "README.md",
     )
     .await
 }
@@ -431,7 +553,12 @@ async fn verify_git_spans(app: &Router, trace: &str, hits: &str) -> Result<(), B
     Ok(())
 }
 
-async fn assert_citation(app: &Router, word: &str, commit: &str) -> Result<(), Box<dyn Error>> {
+async fn assert_citation(
+    app: &Router,
+    word: &str,
+    commit: &str,
+    path: &str,
+) -> Result<(), Box<dyn Error>> {
     let results = call(
         app,
         "GET",
@@ -447,7 +574,7 @@ async fn assert_citation(app: &Router, word: &str, commit: &str) -> Result<(), B
     assert!(
         result
             .to_string()
-            .contains(&format!("/blob/{commit}/README.md"))
+            .contains(&format!("/blob/{commit}/{path}"))
     );
     Ok(())
 }

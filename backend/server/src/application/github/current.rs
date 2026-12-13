@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex, Notify};
 
-use super::{CredentialError, CredentialStore, GitHubFuture, Provider};
+use super::{CredentialError, CredentialStore, GitHub, GitHubFuture, Provider};
 use crate::application::ports::SnapshotStore;
 use crate::application::telemetry::{Event, Observer, Stage, TraceContext, TraceLink};
 use crate::domain::corpus::snapshot::{Phase, Plan, Snapshot, SnapshotError};
@@ -432,5 +432,103 @@ fn snapshot_error(error: SnapshotError) -> Error {
         SnapshotError::Invalid => Error::CollectionLimit,
         SnapshotError::Storage => Error::Storage,
         SnapshotError::StorageLimit => Error::StorageLimit,
+    }
+}
+
+impl GitHub {
+    #[must_use]
+    pub fn with_current_code(
+        mut self,
+        source: Arc<dyn Source>,
+        store: Arc<dyn Store>,
+        now: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        self.current_code = Some(Collector::new(source, store, now));
+        self
+    }
+
+    /// # Errors
+    /// Returns a typed configuration, provider or publication error.
+    pub async fn refresh_current_code(
+        &self,
+        id: i64,
+        observer: Option<&dyn Observer>,
+        trigger: Option<TraceLink>,
+    ) -> Result<Refresh, Error> {
+        if id <= 0 {
+            return Err(Error::InvalidSelection);
+        }
+        self.current_code
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .refresh(
+                id,
+                self.credentials.as_deref().ok_or(Error::Credentials)?,
+                &*self.provider,
+                observer,
+                trigger,
+            )
+            .await
+    }
+
+    /// # Errors
+    /// Rejects an unavailable or unverified collection.
+    pub fn queue_current_code(
+        &self,
+        id: i64,
+        trigger: Option<TraceLink>,
+    ) -> Result<(super::Snapshot, Option<TraceLink>), Error> {
+        if id <= 0 {
+            return Err(Error::InvalidSelection);
+        }
+        self.credentials.as_ref().ok_or(Error::Credentials)?;
+        let origin = self
+            .current_code
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .queue(id, trigger)?;
+        Ok((self.snapshot()?, origin))
+    }
+
+    /// # Errors
+    /// Returns an error if the schedule cannot be read.
+    pub fn next_current_code(&self) -> Result<Option<Due>, Error> {
+        if self.credentials.is_none() {
+            return Ok(None);
+        }
+        self.current_code.as_ref().ok_or(Error::Storage)?.next()
+    }
+
+    pub async fn wait_for_current_code_change(&self) {
+        if let Some(collector) = &self.current_code {
+            collector.wait_for_change().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// # Errors
+    /// Returns a typed error for stale authority or a failed collection attempt.
+    pub async fn run_current_code(
+        &self,
+        due: &Due,
+        observer: Option<&dyn Observer>,
+    ) -> Result<Published, Error> {
+        self.current_code
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .run_due(
+                due,
+                self.credentials.as_deref().ok_or(Error::Credentials)?,
+                &*self.provider,
+                observer,
+            )
+            .await
+    }
+
+    pub(super) fn collection_changed(&self) {
+        if let Some(collector) = &self.current_code {
+            collector.changed();
+        }
     }
 }

@@ -16,3 +16,5 @@
 /quality/**/__pycache__/
 
 /.schemathesis/
+
+/aqtinstall.log

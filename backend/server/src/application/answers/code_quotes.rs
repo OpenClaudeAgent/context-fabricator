@@ -86,6 +86,30 @@ impl<'a> VerifiedQuote<'a> {
         })
     }
 
+    /// A selected throw can establish its message but omit the condition which
+    /// triggers it. Include the enclosing guard only for a direct consequence.
+    pub(super) fn with_throw_guard(self) -> Self {
+        let Some(range) = self.byte_range() else {
+            return self;
+        };
+        if !self.text.starts_with("throw ") {
+            return self;
+        }
+        let Some(location) = &self.excerpt.evidence.location else {
+            return self;
+        };
+        let extension = Path::new(&location.path)
+            .extension()
+            .and_then(|e| e.to_str());
+        if !matches!(extension, Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts")) {
+            return self;
+        }
+        let Some(start) = throw_guard_start(&self.excerpt.text, range.start) else {
+            return self;
+        };
+        Self::exact_span(self.excerpt, start..range.end).unwrap_or(self)
+    }
+
     /// Include one preceding line where its boundary is known. A repeated
     /// fragment recovered from adjacent passages keeps its original slice.
     pub(super) fn with_context(self) -> Self {
@@ -168,22 +192,33 @@ pub(super) fn reopen_rust_doc_paragraph<'a>(
             continue;
         };
         let mut folded = String::from(body);
+        let mut example_comment = body.strip_prefix("// ").map(str::to_owned);
         let mut end = start + raw.len();
         let mut multiline = false;
         while let Some((_, next)) = lines.peek() {
             let Some((next_prefix, body)) = rust_doc_line(next) else {
                 break;
             };
-            if next_prefix != prefix {
+            if next_prefix != prefix || body.starts_with("// ") != folded.starts_with("// ") {
                 break;
             }
             multiline = true;
             folded.push(' ');
             folded.push_str(body);
+            if let (Some(comment), Some(rest)) = (&mut example_comment, body.strip_prefix("// ")) {
+                comment.push(' ');
+                comment.push_str(rest);
+            } else {
+                example_comment = None;
+            }
             end += next.len();
             lines.next();
         }
-        if multiline && folded == quote {
+        if multiline
+            && (folded == quote
+                || example_comment.as_deref() == quote.strip_prefix("// ")
+                    && example_comment.is_some())
+        {
             if found.is_some()
                 || start < first_known_start
                 || !lines.peek().is_some_and(|(_, line)| line.ends_with('\n'))
@@ -315,13 +350,63 @@ fn unique_match(source: &str, quote: &str) -> Option<usize> {
     (!source.get(next..)?.contains(quote)).then_some(start)
 }
 
+fn throw_guard_start(source: &str, offset: usize) -> Option<usize> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        .ok()?;
+    let tree = parser.parse(source, None)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let keyword = root.descendant_for_byte_range(offset, offset.checked_add(1)?)?;
+    let statement = keyword.parent()?;
+    if statement.kind() != "throw_statement" || statement.start_byte() != offset {
+        return None;
+    }
+    let parent = statement.parent()?;
+    let arm = if parent.kind() == "statement_block" && parent.named_child_count() == 1 {
+        parent
+    } else {
+        statement
+    };
+    let guard = arm.parent()?;
+    (guard.kind() == "if_statement"
+        && guard.child_by_field_name("consequence") == Some(arm)
+        && offset.checked_sub(guard.start_byte())? <= CONTEXTUAL_QUOTE_BYTES)
+        .then(|| guard.start_byte())
+}
+
+#[cfg(test)]
+mod throw_tests {
+    use super::throw_guard_start;
+    #[test]
+    fn only_the_direct_guard_can_extend_a_throw_citation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (source, expected) in [
+            ("if (!valid) { throw new Error('bad'); }", Some(0)),
+            ("if (!valid) throw new Error('bad');", Some(0)),
+            ("if (valid) ok(); else { throw new Error('bad'); }", None),
+            ("if (valid) { work(); throw new Error('bad'); }", None),
+            ("const x = 'throw new Error()';", None),
+        ] {
+            assert_eq!(
+                throw_guard_start(source, source.find("throw").ok_or("fixture lacks throw")?),
+                expected
+            );
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
 
     use ctxfab_inference::generation::{Draft, Reference};
 
-    use super::super::verified_quotes;
+    use super::super::citation_validation::verified_quotes;
     use super::{Excerpt, VerifiedQuote, reopen_wrapped};
     use crate::application::SearchHit;
     use crate::domain::corpus::snapshot::Location;
@@ -357,6 +442,33 @@ mod tests {
     }
 
     #[test]
+    fn java_wildcard_spacing_requires_a_real_type_argument() -> Result<(), Box<dyn Error>> {
+        let text = "class Demo { Class<?> value; String s = \"Class<?>\"; }";
+        let mut source = excerpt(text, 0, 1, "main")?;
+        source
+            .evidence
+            .location
+            .as_mut()
+            .ok_or("missing location")?
+            .path = "Demo.java".into();
+        let span = super::super::java_doc_quotes::wildcard_span(&source, "Class<? > value", text)
+            .ok_or("missing type argument")?;
+        assert_eq!(&text[span], "Class<?> value");
+        assert!(
+            super::super::java_doc_quotes::wildcard_span(&source, "\"Class<? >\"", text).is_none()
+        );
+        assert!(
+            super::super::java_doc_quotes::wildcard_span(
+                &source,
+                "Class<? > value",
+                "different snapshot"
+            )
+            .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn recovers_only_an_unambiguous_quote_in_the_same_pinned_file() -> Result<(), Box<dyn Error>> {
         let cited = excerpt("const OTHER: usize = 1;\n", 0, 1, "main")?;
         let text = "const CAPACITY: usize = 16;";
@@ -372,6 +484,7 @@ mod tests {
         let draft = Draft {
             answer: "The capacity is 16.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: text.into(),
             }],
@@ -410,6 +523,7 @@ mod tests {
         let draft = Draft {
             answer: "The matching lines.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: text.clone(),
             }],
@@ -426,7 +540,7 @@ mod tests {
     #[test]
     fn reparses_java_javadoc_and_reopens_only_its_exact_same_slot_paragraph()
     -> Result<(), Box<dyn Error>> {
-        use super::super::{java_doc_quotes, verified_quotes_with_breaks};
+        use super::super::{citation_validation::verified_quotes_with_breaks, java_doc_quotes};
         let prose = " *<p>\r\n * The résumé contains {@code null} labels and\r\n * preserves {@link Existing} values.\r\n *<p>";
         let folded =
             "The résumé contains {@code null} labels and preserves {@link Existing} values.";
@@ -452,6 +566,7 @@ mod tests {
         let rendered = Draft {
             answer: "The behavior is documented.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: folded.into(),
             }],
@@ -516,6 +631,7 @@ mod tests {
         let draft = |quote: &str| Draft {
             answer: "Export the database as .sqlite.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: quote.into(),
             }],
@@ -591,6 +707,7 @@ mod tests {
             answer: "The filter permits colon and plus.".into(),
             citations: [1, 2]
                 .map(|passage| Reference {
+                    byte_span: None,
                     passage,
                     quote: "if allowed(value) || value == ':' || value == '+'".into(),
                 })
@@ -602,6 +719,29 @@ mod tests {
         assert_eq!(cited[0].text, leading.trim_end());
         assert!(cited[1].excerpt.evidence.same_evidence(&code[0].evidence));
         assert_eq!(cited[1].text, "|| value == '+'");
+        Ok(())
+    }
+
+    #[test]
+    fn reopens_joined_example_comments_only_with_exact_unique_content() -> Result<(), Box<dyn Error>>
+    {
+        let block = "//!     // Parse the input
+//!     // into a Person.
+//!     let p = parse(data);
+";
+        let source = excerpt(block, 0, 1, "main")?;
+        let quote = "// Parse the input into a Person.";
+        let recovered =
+            super::reopen_rust_doc_paragraph(&source, quote).ok_or("expected comment")?;
+        assert_eq!(
+            recovered.text,
+            block.lines().take(2).collect::<Vec<_>>().join("\n")
+        );
+        assert!(
+            super::reopen_rust_doc_paragraph(&source, "// Parse the input into a User.").is_none()
+        );
+        let duplicate = excerpt(&block.repeat(2), 0, 1, "main")?;
+        assert!(super::reopen_rust_doc_paragraph(&duplicate, quote).is_none());
         Ok(())
     }
 
@@ -623,7 +763,7 @@ mod tests {
         let draft = |quote: &str| {
             Draft {
             answer: "Fetch the original URL because canonicalization may remove credentials or change paths.".into(),
-            citations: vec![Reference { passage: 1, quote: quote.into() }],
+            citations: vec![Reference { byte_span: None, passage: 1, quote: quote.into() }],
         }
         };
         let proposal = "This is **only** for internal purposes. All fetching should happen within the context of the original URL, since canonicalization can remove credentials and change paths.";
@@ -653,6 +793,7 @@ mod tests {
         let draft = Draft {
             answer: "Fetch the original URL.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: format!("{first} {second}"),
             }],
@@ -691,6 +832,7 @@ mod tests {
         let draft = Draft {
             answer: "The next call precedes finish.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: "next_call(); finish();".into(),
             }],

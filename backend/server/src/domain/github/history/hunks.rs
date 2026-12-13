@@ -146,7 +146,7 @@ pub fn project(change: &Change) -> Result<Projection, Error> {
         || new_lines > MAX_LINES
         || old_lines.saturating_mul(new_lines) > MAX_WORK
     {
-        return Ok(limited());
+        return localized_change(change, old, new, &old_offsets, &new_offsets);
     }
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
@@ -178,6 +178,91 @@ pub fn project(change: &Change) -> Result<Projection, Error> {
     }
     Ok(Projection {
         coverage: "complete".to_owned(),
+        hunks,
+    })
+}
+
+/// A large file can contain a small contiguous edit. Trim identical outer lines
+/// in linear time and retain one envelope with original blob coordinates.
+fn localized_change(
+    change: &Change,
+    old: &str,
+    new: &str,
+    old_offsets: &[usize],
+    new_offsets: &[usize],
+) -> Result<Projection, Error> {
+    let old_lines: Vec<_> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<_> = new.split_inclusive('\n').collect();
+    let prefix = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = old_lines[prefix..]
+        .iter()
+        .rev()
+        .zip(new_lines[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let left = prefix..old_lines.len() - suffix;
+    let right = prefix..new_lines.len() - suffix;
+    if [(&left, old_offsets), (&right, new_offsets)]
+        .iter()
+        .any(|(r, offsets)| {
+            r.len() > MAX_LINES || offsets[r.end] - offsets[r.start] > MAX_HUNK_BYTES
+        })
+    {
+        return Ok(limited());
+    }
+    // Separate edits with unchanged interior code must not be presented as one change.
+    let interior: std::collections::HashSet<_> = old_lines[left.clone()]
+        .iter()
+        .filter(|line| line.chars().any(char::is_alphanumeric))
+        .collect();
+    if new_lines[right.clone()]
+        .iter()
+        .any(|line| interior.contains(line))
+    {
+        let groups = group_diff_ops(
+            capture_diff_slices(Algorithm::Myers, &old_lines[left], &new_lines[right]),
+            0,
+        );
+        if groups.len() > MAX_HUNKS {
+            return Ok(limited());
+        }
+        let mut hunks = Vec::new();
+        for group in groups {
+            let (Some(first), Some(last)) = (group.first(), group.last()) else {
+                continue;
+            };
+            let before = anchor(
+                change.before.as_ref(),
+                old,
+                old_offsets,
+                prefix + first.old_range().start..prefix + last.old_range().end,
+            )?;
+            let after = anchor(
+                change.after.as_ref(),
+                new,
+                new_offsets,
+                prefix + first.new_range().start..prefix + last.new_range().end,
+            )?;
+            hunks.push(Hunk { before, after });
+        }
+        return Ok(Projection {
+            coverage: "complete".into(),
+            hunks,
+        });
+    }
+    let before = anchor(change.before.as_ref(), old, old_offsets, left)?;
+    let after = anchor(change.after.as_ref(), new, new_offsets, right)?;
+    let hunks = if before.is_none() && after.is_none() {
+        Vec::new()
+    } else {
+        vec![Hunk { before, after }]
+    };
+    Ok(Projection {
+        coverage: "complete".into(),
         hunks,
     })
 }
@@ -324,6 +409,54 @@ mod tests {
             assert_eq!(&source[anchor.start_byte..anchor.end_byte], anchor.text);
             assert_eq!(anchor.start_line, 3);
             assert_eq!(anchor.end_line, 4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn localized_insertion_keeps_absolute_coordinates_in_a_large_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let prefix = "é\r\n".repeat(1100);
+        let old = format!("{prefix}end");
+        let new = format!("{prefix}fn added() {{}}\r\nend");
+        let change = Change {
+            kind: "modified".into(),
+            before: Some(make_side("src/lib.rs", &old)?),
+            after: Some(make_side("src/lib.rs", &new)?),
+        };
+        let projection = project(&change)?;
+        assert_eq!(projection.coverage, "complete");
+        let hunk = projection.hunks.first().ok_or("missing insertion")?;
+        assert!(hunk.before.is_none());
+        let after = hunk.after.as_ref().ok_or("missing addition")?;
+        assert_eq!(
+            (after.start_line, after.end_line, after.start_byte),
+            (1101, 1101, prefix.len())
+        );
+        assert_eq!(&new[after.start_byte..after.end_byte], "fn added() {}\r\n");
+        Ok(())
+    }
+
+    #[test]
+    fn separates_two_edits_in_a_large_file_around_unchanged_code()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let prefix = "é\r\n".repeat(1100);
+        let old = format!("{prefix}use old::One;\nfn retained() {{}}\nuse old::Two;\nend");
+        let new = format!("{prefix}use new::One;\nfn retained() {{}}\nuse new::Two;\nend");
+        let change = Change {
+            kind: "modified".into(),
+            before: Some(make_side("a.rs", &old)?),
+            after: Some(make_side("a.rs", &new)?),
+        };
+        let projection = project(&change)?;
+        assert_eq!(projection.coverage, "complete");
+        assert_eq!(projection.hunks.len(), 2);
+        for (hunk, line) in projection.hunks.iter().zip([1101, 1103]) {
+            for (anchor, source) in [(hunk.before.as_ref(), &old), (hunk.after.as_ref(), &new)] {
+                let anchor = anchor.ok_or("missing side")?;
+                assert_eq!((anchor.start_line, anchor.end_line), (line, line));
+                assert_eq!(&source[anchor.start_byte..anchor.end_byte], anchor.text);
+            }
         }
         Ok(())
     }

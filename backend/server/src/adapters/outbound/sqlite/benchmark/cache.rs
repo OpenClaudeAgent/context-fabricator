@@ -4,19 +4,25 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
-use serde::Serialize;
-use sha2::{Digest, Sha256};
-
+use super::super::SqliteStore;
 use super::{
-    COLLECTION, hex,
-    reference::{Info, Loaded, Reference},
+    COLLECTION,
+    reference::{build, from_store},
 };
 use crate::{
-    adapters::outbound::sqlite::SqliteStore,
-    application::{github::current::Objects, ports::SnapshotStore},
+    adapters::outbound::benchmark_files::storage_key,
+    application::{
+        answers::benchmark::{
+            BenchmarkReference as Reference,
+            storage::{
+                CorpusCache, CorpusEntry as Entry, CorpusInfo as Info, LoadedCorpus as Loaded,
+            },
+        },
+        github::current::Objects,
+        ports::SnapshotStore,
+    },
     domain::github::Error,
 };
 
@@ -24,29 +30,22 @@ const DATABASE: &str = "index.sqlite3";
 const METADATA: &str = "corpus.json";
 const DISABLED: &str = "inactive";
 
-pub(in crate::adapters::inbound::http) type Shared = Arc<tokio::sync::Mutex<Cache>>;
-
-pub(in crate::adapters::inbound::http) struct Cache {
+pub(super) struct Cache {
     root: Option<PathBuf>,
     open: HashMap<Reference, Loaded>,
 }
 
-#[derive(Serialize)]
-pub(super) struct Entry {
-    #[serde(flatten)]
-    pub(super) info: Info,
-    pub(super) active: bool,
-}
-
 impl Cache {
-    pub(in crate::adapters::inbound::http) fn shared(root: Option<PathBuf>) -> Shared {
-        Arc::new(tokio::sync::Mutex::new(Self {
+    pub(super) fn new(root: Option<PathBuf>) -> Self {
+        Self {
             root,
             open: HashMap::new(),
-        }))
+        }
     }
+}
 
-    pub(super) fn list(&self) -> Result<Vec<Entry>, Error> {
+impl CorpusCache for Cache {
+    fn list(&self) -> Result<Vec<Entry>, Error> {
         let Some(root) = &self.root else {
             return Ok(self
                 .open
@@ -70,7 +69,7 @@ impl Cache {
                 return None;
             }
             match read_entry(&entry.path()) {
-                Ok(Some(saved)) if key(&saved.info.reference) == name => Some(Ok(saved)),
+                Ok(Some(saved)) if storage_key(&saved.info.reference) == name => Some(Ok(saved)),
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),
             }
@@ -85,11 +84,7 @@ impl Cache {
         Ok(entries)
     }
 
-    pub(super) fn get(
-        &mut self,
-        reference: &Reference,
-        activate: bool,
-    ) -> Result<Option<&Loaded>, Error> {
+    fn get(&mut self, reference: &Reference, activate: bool) -> Result<Option<&Loaded>, Error> {
         if self.open.contains_key(reference) {
             return Ok(self.open.get(reference));
         }
@@ -114,22 +109,18 @@ impl Cache {
             fs::remove_file(path.join(DISABLED)).map_err(|_| Error::Storage)?;
         }
         self.open
-            .insert(reference.clone(), Loaded::from_store(store, entry.info));
+            .insert(reference.clone(), from_store(store, entry.info));
         Ok(self.open.get(reference))
     }
 
-    pub(super) fn import(
-        &mut self,
-        reference: Reference,
-        objects: &dyn Objects,
-    ) -> Result<Info, Error> {
+    fn import(&mut self, reference: Reference, objects: &dyn Objects) -> Result<Info, Error> {
         let loaded = if let (Some(root), Some(path)) = (&self.root, self.path(&reference)) {
             fs::create_dir_all(root).map_err(|_| Error::Storage)?;
             let scratch = tempfile::Builder::new()
                 .prefix(".import-")
                 .tempdir_in(root)
                 .map_err(|_| Error::Storage)?;
-            let staged = Loaded::build(reference.clone(), objects, &scratch.path().join(DATABASE))?;
+            let staged = build(reference.clone(), objects, &scratch.path().join(DATABASE))?;
             let metadata = serde_json::to_vec(&staged.info).map_err(|_| Error::Storage)?;
             fs::write(scratch.path().join(METADATA), metadata).map_err(|_| Error::Storage)?;
             // Close SQLite before moving the complete database and metadata together.
@@ -140,14 +131,14 @@ impl Cache {
                 .map(|loaded| loaded.info.clone())
                 .ok_or(Error::Storage);
         } else {
-            Loaded::build(reference.clone(), objects, Path::new(":memory:"))?
+            build(reference.clone(), objects, Path::new(":memory:"))?
         };
         let info = loaded.info.clone();
         self.open.insert(reference, loaded);
         Ok(info)
     }
 
-    pub(super) fn deactivate(&mut self, reference: &Reference) -> Result<(), Error> {
+    fn deactivate(&mut self, reference: &Reference) -> Result<(), Error> {
         if let Some(path) = self.path(reference)
             && read_entry(&path)?.is_some_and(|entry| entry.active)
         {
@@ -156,19 +147,14 @@ impl Cache {
         self.open.remove(reference);
         Ok(())
     }
-
-    fn path(&self, reference: &Reference) -> Option<PathBuf> {
-        self.root.as_ref().map(|root| root.join(key(reference)))
-    }
 }
 
-pub(super) fn key(reference: &Reference) -> String {
-    let (repository, revision) = reference.sort_key();
-    let mut digest = Sha256::new();
-    digest.update(repository.as_bytes());
-    digest.update([0]);
-    digest.update(revision.as_bytes());
-    hex(&digest.finalize())
+impl Cache {
+    fn path(&self, reference: &Reference) -> Option<PathBuf> {
+        self.root
+            .as_ref()
+            .map(|root| root.join(storage_key(reference)))
+    }
 }
 
 fn read_entry(path: &Path) -> Result<Option<Entry>, Error> {
@@ -194,9 +180,13 @@ fn exists(path: &Path) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::retrieval::Retrieval;
+    use crate::application::{
+        SearchQuery,
+        retrieval::{Mode, Retrieval},
+    };
     use crate::domain::github::current::{Entry as GitEntry, SourceFile};
     use ctxfab_inference::{DIMENSIONS, Embedder, Embedding, EmbeddingError, Input};
+    use std::sync::Arc;
 
     struct Fixture;
 
@@ -224,14 +214,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn benchmark_cache_reopens_vectors_and_preserves_deactivation()
+    #[test]
+    fn benchmark_cache_reopens_vectors_and_preserves_deactivation()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let reference: Reference = serde_json::from_value(serde_json::json!({
             "repository": "fixture/test", "revision": "a".repeat(40)
         }))?;
-        let open = || Cache::shared(Some(directory.path().to_owned()));
+        let open = || Cache::new(Some(directory.path().to_owned()));
         let indexed = |loaded: &Loaded| {
             Retrieval::new(
                 loaded.store.clone(),
@@ -241,25 +231,37 @@ mod tests {
             )
         };
 
-        let first = open();
-        let mut cache = first.lock().await;
+        let mut cache = open();
         cache.import(reference.clone(), &Fixture)?;
         let loaded = cache.get(&reference, false)?.ok_or("active corpus")?;
         assert_eq!(indexed(loaded).rebuild(8)?.indexed, 1);
         drop(cache);
-        drop(first);
 
-        let second = open();
-        let mut cache = second.lock().await;
+        let mut cache = open();
         assert!(cache.list()?[0].active);
         let loaded = cache.get(&reference, false)?.ok_or("restored corpus")?;
         assert_eq!(indexed(loaded).progress()?.indexed, 1);
+        let query = SearchQuery::parse("Where does the local cache persist?")?.for_pinned_corpus();
+        let ranking = indexed(loaded).search_ranked(&query, Mode::Hybrid, true, false, || None)?;
+        let fusion = ranking.fusion.ok_or("missing fusion ranking")?;
+        assert!((fusion.dense_weight - 1.25).abs() < f64::EPSILON);
+        let hit = &ranking.original[0];
+        assert_eq!(hit.revision, reference.revision);
+        assert_eq!(
+            hit.location
+                .as_ref()
+                .ok_or("missing source location")?
+                .file_url,
+            format!(
+                "https://github.com/fixture/test/blob/{}/cache.rs",
+                reference.revision
+            )
+        );
+        assert!(query.scope().is_none());
         cache.deactivate(&reference)?;
         drop(cache);
-        drop(second);
 
-        let third = open();
-        let mut cache = third.lock().await;
+        let mut cache = open();
         assert!(!cache.list()?[0].active);
         assert!(cache.get(&reference, false)?.is_none());
         let loaded = cache

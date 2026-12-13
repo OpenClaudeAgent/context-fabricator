@@ -11,6 +11,19 @@ mod graph;
 const EXCERPT_BYTES: u16 = 600;
 
 impl EvidenceStore for SqliteStore {
+    fn java_file(&self, query: &SearchQuery, name: &str) -> Result<Vec<Excerpt>, AnswerError> {
+        self.excerpts(
+            &search::java_file_hits(self, query, name).map_err(|_| AnswerError::Storage)?,
+            query.scope(),
+        )
+    }
+    fn option_guides(&self, query: &SearchQuery) -> Result<Vec<Excerpt>, AnswerError> {
+        self.excerpts(
+            &search::option_guides(self, query).map_err(|_| AnswerError::Storage)?,
+            query.scope(),
+        )
+    }
+
     fn java_method_passages(&self, query: &SearchQuery) -> Result<Vec<Excerpt>, AnswerError> {
         search::resolve_java_method(self, query, false)
             .map(|evidence| evidence.passages)
@@ -73,6 +86,36 @@ impl EvidenceStore for SqliteStore {
         search::readme_section(self, query).map_err(|_| AnswerError::Storage)
     }
 
+    fn has_application_source(&self, scope: &CodeScope) -> Result<bool, AnswerError> {
+        self.read().map_err(|_|AnswerError::Storage)?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM github_current_eligible e JOIN github_repositories r ON r.id=e.repository_id
+             JOIN source_snapshots s ON s.collection=e.collection AND s.phase='published' AND s.tracked_ref='refs/heads/'||e.branch
+             JOIN source_snapshot_files f ON f.snapshot_id=s.id
+             WHERE e.repository_id=?1 AND e.branch=?2 AND r.current_code
+               AND (f.path='src/main.rs' OR f.path GLOB '*/src/main.rs' OR f.path GLOB 'src/bin/*.rs' OR f.path GLOB '*/src/bin/*.rs')
+               AND ('/'||f.path) NOT GLOB '*/examples/*' AND ('/'||f.path) NOT GLOB '*/tests/*'
+               AND EXISTS (SELECT 1 FROM source_snapshot_files m WHERE m.snapshot_id=s.id
+                    AND m.path=substr(f.path,1,instr('/'||f.path,'/src/')-1)||'Cargo.toml'))",
+            rusqlite::params![scope.repository_id,scope.branch],|r|r.get(0)).map_err(|_| AnswerError::Storage)
+    }
+
+    fn graph_call(
+        &self,
+        scope: &CodeScope,
+        name: &str,
+        argument: Option<&str>,
+    ) -> Result<Option<crate::application::answers::Citation>, AnswerError> {
+        graph::edge_citation(self, scope, name, argument, None)
+    }
+
+    fn scoped_graph_edge(
+        &self,
+        scope: &CodeScope,
+        name: &str,
+        edge: crate::application::answers::EdgeScope<'_>,
+    ) -> Result<Option<crate::application::answers::Citation>, AnswerError> {
+        graph::edge_citation(self, scope, name, None, Some(edge))
+    }
     fn graph_passages(
         &self,
         symbol: &str,

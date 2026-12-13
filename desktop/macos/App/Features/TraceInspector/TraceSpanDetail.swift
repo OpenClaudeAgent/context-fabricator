@@ -192,7 +192,7 @@ struct TraceSpanDetail: View {
         if let finalRank = candidate.finalRank {
           Text("Fusion #\(finalRank)").fontWeight(.medium)
         } else {
-          Text("Dropped at top-20 cutoff").fontWeight(.medium).foregroundStyle(.secondary)
+          Text("Below fusion cutoff").fontWeight(.medium).foregroundStyle(.secondary)
         }
         if candidate.lexicalPromoted {
           Label("Lexical promotion", systemImage: "arrow.up.circle")

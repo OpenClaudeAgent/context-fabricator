@@ -271,6 +271,7 @@ ApplicationWindow {
 
             OverviewPage {
                 overview: window.overview
+                answers: window.answers
                 onAnswersRequested: window.currentPage = 4
             }
             SettingsPage {
@@ -283,6 +284,8 @@ ApplicationWindow {
                 onModelLibraryRequested: modelsDialog.open()
             }
             ConnectorsPage {
+                id: connectorsPage
+
                 github: window.github
                 githubActions: window.githubActions
                 githubGraph: window.githubGraph
@@ -292,6 +295,7 @@ ApplicationWindow {
             }
             DiagnosticsPage {
                 diagnostics: window.diagnostics
+                overview: window.overview
                 logs: window.diagnosticLogs
                 requests: window.answerRequests
                 usage: window.answerUsage
@@ -301,10 +305,15 @@ ApplicationWindow {
             }
             AnswersPage {
                 answers: window.answers
+                github: window.github
                 history: window.answerHistory
                 onPipelineRequested: pipelineDialog.openFor(window.answers.question)
                 onModelLibraryRequested: modelsDialog.open()
                 onInferenceSetupRequested: setupDialog.open()
+                onGitHubResumeRequested: function (action, repository) {
+                    window.currentPage = 2;
+                    connectorsPage.resumeAnswers(action, repository);
+                }
                 onHistorySettingsRequested: {
                     window.currentPage = 1;
                     Qt.callLater(settingsPage.showAnswerHistorySettings);
@@ -330,6 +339,7 @@ ApplicationWindow {
         id: modelsDialog
 
         library: window.modelLibrary
+        answers: window.answers
         hub: window.hubCatalog
         runtime: window.localRuntime
         embeddingIndex: window.embeddingIndex

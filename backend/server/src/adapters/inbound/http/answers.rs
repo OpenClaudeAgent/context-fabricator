@@ -1,10 +1,10 @@
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use ctxfab_inference::generation::{GenerationError, Models};
+use ctxfab_inference::generation::GenerationError;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
@@ -15,21 +15,36 @@ use super::{
 };
 use crate::application::{
     Failure, SearchQuery,
-    answers::{Answer, AnswerError, AnswerRequest, EvidenceReview, ModelContext, Submission},
+    answers::{
+        Answer, AnswerError, AnswerRequest, EvidenceReview, InspectionFailure, ModelContext,
+        Submission, active::ActiveAnswer, readiness::ReadinessQuery,
+    },
     telemetry::{Event, Observer},
 };
 use crate::runtime::clock::Clock;
 
 pub(super) mod benchmark;
+mod control;
+
+use control::{generation_failure, invalid_request_id};
 
 pub(super) fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/answers", post(ask))
+        .route("/v1/answers/readiness", get(readiness))
         .route(
             "/v1/benchmarks/corpus",
             get(benchmark::list)
                 .post(benchmark::load)
                 .delete(benchmark::unload),
+        )
+        .route(
+            "/v1/benchmarks/corpus/preparations",
+            post(benchmark::preparation::start),
+        )
+        .route(
+            "/v1/benchmarks/corpus/preparations/{id}",
+            get(benchmark::preparation::read).delete(benchmark::preparation::cancel),
         )
         .route("/v1/benchmarks/corpus/embeddings", post(benchmark::embed))
         .route("/v1/benchmarks/actions", get(benchmark::actions::list))
@@ -41,11 +56,44 @@ pub(super) fn routes() -> Router<Api> {
             "/v1/benchmarks/answers",
             post(benchmark::ask).layer(DefaultBodyLimit::max(benchmark::MAX_REQUEST_BYTES)),
         )
-        .route("/v1/answers/{requestId}", delete(cancel_answer))
-        .route(
-            "/v1/generation/models",
-            get(generation_models).put(select_model),
-        )
+        .merge(control::routes())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadinessScope {
+    repository_id: Option<i64>,
+    branch: Option<String>,
+    #[serde(default)]
+    include_searchable_repositories: bool,
+    #[serde(default)]
+    include_source_freshness: bool,
+}
+
+async fn readiness(
+    State(api): State<Api>,
+    input: Result<Query<ReadinessScope>, QueryRejection>,
+) -> Response {
+    let Ok(Query(scope)) = input else {
+        return failure(Failure::InvalidQuery);
+    };
+    let selected = match (scope.repository_id, scope.branch) {
+        (Some(id), Some(branch)) => Some((id, branch)),
+        (None, None) => None,
+        _ => return failure(Failure::InvalidQuery),
+    };
+    let query = ReadinessQuery {
+        scope: selected,
+        include_repositories: scope.include_searchable_repositories,
+        include_freshness: scope.include_source_freshness,
+    };
+    match query
+        .execute(api.repository, api.github, api.answers, api.downloads)
+        .await
+    {
+        Ok(readiness) => Json(readiness).into_response(),
+        Err(error) => failure(error),
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,6 +105,8 @@ struct Question {
     include_model_context: bool,
     #[serde(default)]
     inspect_pipeline: bool,
+    #[serde(default)]
+    review_evidence: bool,
     #[serde(default, deserialize_with = "scope_value")]
     repository_id: Option<i64>,
     #[serde(default, deserialize_with = "scope_value")]
@@ -100,6 +150,14 @@ async fn ask(
         return invalid_request_id();
     };
     let trace = request.clone();
+    let active = if let Some(id) = id {
+        let Some(active) = api.active_answers.register(id) else {
+            return generation_failure(GenerationError::Busy);
+        };
+        Some(active)
+    } else {
+        None
+    };
     let result = tokio::task::spawn_blocking(move || {
         match Submission::parse(
             &query,
@@ -107,7 +165,9 @@ async fn ask(
             question.actions_run_id,
             question.actions_run_attempt,
         ) {
-            Ok(submission) => answer_question(&api, &submission, id, &trace, &question),
+            Ok(submission) => {
+                answer_question(&api, &submission, active.as_ref(), &trace, &question)
+            }
             Err(error) => (failure(error), Event::AnswerFailed),
         }
     })
@@ -121,7 +181,7 @@ async fn ask(
 fn answer_question(
     api: &Api,
     submission: &Submission<'_>,
-    id: Option<Uuid>,
+    active: Option<&ActiveAnswer>,
     request_trace: &RequestTrace,
     question: &Question,
 ) -> (Response, Event) {
@@ -133,12 +193,18 @@ fn answer_question(
         .as_deref()
         .map(|observer| observer as &dyn Observer);
     let metadata = AnswerRequest {
-        id,
+        id: active.map(ActiveAnswer::id),
         observer,
         trace: request_trace.link(),
         include_model_context: question.include_model_context || question.inspect_pipeline,
         inspect_pipeline: question.inspect_pipeline,
+        review_evidence: question.review_evidence,
         record_model: &|model| request_trace.model_profile(model),
+        report_phase: &|phase| {
+            if let Some(answer) = active {
+                answer.report(phase);
+            }
+        },
     };
     let journal = if question.inspect_pipeline {
         None
@@ -160,6 +226,14 @@ fn present_answer(result: Result<Answer, AnswerError>) -> (Response, Event) {
             let response = PresentedAnswer {
                 model_context: answer.model_context.as_ref(),
                 evidence_review: answer.evidence_review.as_ref(),
+                inspection_failure: if answer.outcome == "insufficientEvidence" {
+                    answer
+                        .evidence_review
+                        .as_ref()
+                        .and_then(EvidenceReview::inspection_failure)
+                } else {
+                    None
+                },
                 answer: &answer,
             };
             (
@@ -199,6 +273,8 @@ struct PresentedAnswer<'a> {
     model_context: Option<&'a ModelContext>,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence_review: Option<&'a EvidenceReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inspection_failure: Option<InspectionFailure<'a>>,
 }
 
 fn answer_failure(error: AnswerError) -> Response {
@@ -210,89 +286,5 @@ fn answer_failure(error: AnswerError) -> Response {
             None,
         ),
         AnswerError::Generation(error) => generation_failure(error),
-    }
-}
-
-fn generation_failure(error: GenerationError) -> Response {
-    let (status, code) = match error {
-        GenerationError::Runtime | GenerationError::Deadline => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "generation_runtime_unavailable",
-        ),
-        GenerationError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "generation_busy"),
-        GenerationError::Output => (StatusCode::SERVICE_UNAVAILABLE, "generation_invalid_output"),
-        GenerationError::Cancelled => (StatusCode::CONFLICT, "answer_cancelled"),
-        GenerationError::UnknownRequest => (StatusCode::NOT_FOUND, "answer_not_active"),
-        GenerationError::UnknownProfile => (StatusCode::NOT_FOUND, "generation_profile_unknown"),
-        GenerationError::ProfileUnavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "generation_profile_unavailable",
-        ),
-    };
-    problem(status, code, error.to_string(), None)
-}
-
-fn invalid_request_id() -> Response {
-    problem(
-        StatusCode::BAD_REQUEST,
-        "invalid_request_id",
-        "Supply a UUID for the answer request.".into(),
-        Some("requestId"),
-    )
-}
-
-async fn cancel_answer(State(api): State<Api>, Path(request): Path<String>) -> Response {
-    let Ok(id) = Uuid::parse_str(&request) else {
-        return invalid_request_id();
-    };
-    let Some(answers) = api.answers else {
-        return generation_failure(GenerationError::UnknownRequest);
-    };
-    inference_response(move || {
-        answers.cancel(id)?;
-        Ok(serde_json::json!({"requestId":id.to_string(),"status":"cancelled"}))
-    })
-    .await
-}
-
-async fn generation_models(State(api): State<Api>) -> Response {
-    inference_response(move || {
-        api.answers
-            .map_or_else(|| Ok(Models::default()), |answers| answers.models())
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    profile: String,
-}
-
-async fn select_model(
-    State(api): State<Api>,
-    input: Result<Json<Selection>, JsonRejection>,
-) -> Response {
-    let Ok(Json(selection)) = input else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_generation_profile",
-            "Supply a generation profile ID.".into(),
-            Some("profile"),
-        );
-    };
-    let Some(answers) = api.answers else {
-        return generation_failure(GenerationError::UnknownProfile);
-    };
-    inference_response(move || answers.select_model(&selection.profile)).await
-}
-
-async fn inference_response<T: Serialize + Send + 'static>(
-    operation: impl FnOnce() -> Result<T, GenerationError> + Send + 'static,
-) -> Response {
-    match tokio::task::spawn_blocking(operation).await {
-        Ok(Ok(payload)) => Json(payload).into_response(),
-        Ok(Err(error)) => generation_failure(error),
-        Err(_) => failure(Failure::Storage),
     }
 }

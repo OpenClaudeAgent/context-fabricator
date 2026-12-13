@@ -1,152 +1,27 @@
 //! Catalog, discovery, and installation jobs for the running app session.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-
-use ctxfab_inference::{
-    ALTERNATE_EMBEDDING_PROFILE, ALTERNATE_EMBEDDING_SHA256, PROFILE,
-    generation::{
-        ALTERNATE_PROFILE, ALTERNATE_SHA256, GENERATION_PROFILE, GENERATION_SHA256, Model,
-    },
-};
 
 use crate::application::inference_setup::SetupLease;
 use crate::domain::model::{
-    Artifact, ArtifactKind, DownloadError, InstallationStage, SetupRole, Snapshot, State,
-    discovery::{DiscoveryError, Repository, Variant, approved_imported_embedding, hex},
+    Artifact, ArtifactKind, DownloadError, InstallationStage,
+    discovery::{DiscoveryError, Repository, Variant, hex},
 };
 
 mod durable;
 mod job;
+mod ports;
+mod removal;
+mod setup;
+mod snapshot;
 pub use durable::{DownloadJobStore, RemovalIntent, StoredDownload};
 use job::{Job, Phase, SavedPhase, Transfer};
 
-pub type ArtifactResult<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, DownloadError>> + Send + 'a>>;
-pub type DiscoveryResult<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, DiscoveryError>> + Send + 'a>>;
-
-#[derive(Clone, serde::Serialize)]
-pub struct RemovalPlan {
-    pub profile: String,
-    pub bytes: u64,
-    pub identity: String,
-}
-
-pub struct LocalArtifactState {
-    pub installed: bool,
-    pub staged_bytes: u64,
-}
-
-/// Storage and installation of a catalog entry.
-pub trait ArtifactStore: Send + Sync {
-    fn install<'a>(&'a self, artifact: &'a Artifact) -> ArtifactResult<'a, ()>;
-    fn install_controlled<'a>(
-        &'a self,
-        artifact: &'a Artifact,
-        pause: tokio::sync::watch::Receiver<bool>,
-    ) -> ArtifactResult<'a, ()>;
-    fn install_tracked<'a>(
-        &'a self,
-        artifact: &'a Artifact,
-        pause: tokio::sync::watch::Receiver<bool>,
-        _stage: tokio::sync::watch::Sender<InstallationStage>,
-    ) -> ArtifactResult<'a, ()> {
-        self.install_controlled(artifact, pause)
-    }
-    fn local_state<'a>(&'a self, artifact: &'a Artifact) -> ArtifactResult<'a, LocalArtifactState>;
-    /// # Errors
-    /// Returns an error if the managed artifact cannot safely be removed.
-    fn remove(&self, artifact: &Artifact) -> Result<(), DownloadError>;
-    fn requires_guarded_removal(&self) -> bool {
-        false
-    }
-    /// # Errors
-    /// Returns an error if file identity cannot be read safely.
-    fn removal_identity(
-        &self,
-        _artifact: &Artifact,
-    ) -> Result<Option<(u64, String)>, DownloadError> {
-        Err(DownloadError::Unavailable)
-    }
-    /// # Errors
-    /// Returns an error if identity differs or deletion fails.
-    fn remove_if_identity(
-        &self,
-        _artifact: &Artifact,
-        _identity: &str,
-    ) -> Result<(), DownloadError> {
-        Err(DownloadError::Unavailable)
-    }
-    /// # Errors
-    /// Returns an error if the managed partial cannot safely be removed.
-    fn discard_partial(&self, artifact: &Artifact) -> Result<(), DownloadError>;
-}
-
-/// Looks up compatible artifacts and pins their transfer metadata.
-pub trait Discovery: Send + Sync {
-    fn search<'a>(
-        &'a self,
-        query: &'a str,
-        kind: ArtifactKind,
-    ) -> DiscoveryResult<'a, Vec<Repository>>;
-    fn variants<'a>(
-        &'a self,
-        repository: &'a str,
-        revision: &'a str,
-        kind: ArtifactKind,
-    ) -> DiscoveryResult<'a, Vec<Variant>>;
-    fn resolve<'a>(
-        &'a self,
-        repository: &'a str,
-        revision: &'a str,
-        file: &'a str,
-        kind: ArtifactKind,
-    ) -> DiscoveryResult<'a, Artifact>;
-}
-
-pub struct RetainedModel {
-    pub artifact: Artifact,
-    pub verified: bool,
-}
-
-/// Retains installation choices and their last verified state across app sessions.
-pub trait ModelInventory: Send + Sync {
-    /// # Errors
-    /// Returns a storage error if the catalog cannot be loaded.
-    fn load_models(&self) -> Result<Vec<RetainedModel>, DownloadError>;
-
-    /// # Errors
-    /// Returns a storage error if the choice cannot be persisted.
-    fn retain_model(&self, model: &Artifact) -> Result<(), DownloadError>;
-
-    /// # Errors
-    /// Returns a storage error if the selected model cannot be updated.
-    fn mark_verified(&self, profile: &str, verified: bool) -> Result<(), DownloadError>;
-}
-
-pub trait ModelUsage: Send + Sync {
-    /// Make a successfully verified installation eligible for activation.
-    ///
-    /// # Errors
-    /// Returns an error if the model cannot be registered with inference.
-    fn installed(&self, _artifact: &Artifact) -> Result<(), DownloadError> {
-        Ok(())
-    }
-
-    /// # Errors
-    /// Returns an error if the current inference selection cannot be read.
-    fn deletion_block(&self, profile: &str) -> Result<Option<&'static str>, DownloadError>;
-
-    /// # Errors
-    /// Rejects a profile in use or returns the artifact removal error.
-    fn with_removal(
-        &self,
-        profile: &str,
-        remove: &dyn Fn() -> Result<(), DownloadError>,
-    ) -> Result<(), DownloadError>;
-}
+pub use ports::{
+    ArtifactResult, ArtifactStore, Discovery, DiscoveryResult, LocalArtifactState, ModelInventory,
+    ModelUsage, RetainedModel,
+};
+pub use removal::RemovalPlan;
 
 struct Jobs {
     accepting: bool,
@@ -163,7 +38,7 @@ pub struct ModelManagement {
     usage: Option<Arc<dyn ModelUsage>>,
     hub: Option<Hub>,
     job_store: Option<Arc<dyn DownloadJobStore>>,
-    jobs: Mutex<Jobs>,
+    jobs: Arc<Mutex<Jobs>>,
 }
 
 impl ModelManagement {
@@ -174,13 +49,13 @@ impl ModelManagement {
             usage: None,
             hub: None,
             job_store: None,
-            jobs: Mutex::new(Jobs {
+            jobs: Arc::new(Mutex::new(Jobs {
                 accepting: true,
                 entries: catalog
                     .into_iter()
                     .map(|model| Job::new(model, true))
                     .collect(),
-            }),
+            })),
         }
     }
 
@@ -199,7 +74,7 @@ impl ModelManagement {
         retained: Vec<RetainedModel>,
     ) -> Result<Self, DownloadError> {
         self.jobs
-            .get_mut()
+            .lock()
             .map_err(|_| DownloadError::Unavailable)?
             .entries
             .extend(
@@ -219,10 +94,7 @@ impl ModelManagement {
     /// # Errors
     /// Returns an error if durable job state cannot be loaded or reconciled.
     pub fn with_jobs(mut self, store: Arc<dyn DownloadJobStore>) -> Result<Self, DownloadError> {
-        let jobs = self
-            .jobs
-            .get_mut()
-            .map_err(|_| DownloadError::Unavailable)?;
+        let mut jobs = self.jobs.lock().map_err(|_| DownloadError::Unavailable)?;
         for mut saved in store.load_download_jobs()? {
             let Some(job) = jobs.entries.iter_mut().find(|job| {
                 job.artifact.profile == saved.profile && job.artifact.sha256 == saved.fingerprint
@@ -242,6 +114,7 @@ impl ModelManagement {
             job.phase = phase.restore();
             job.operation_id = Some(saved.operation_id);
         }
+        drop(jobs);
         for intent in store.load_removals()? {
             if let Err(error) = self.reconcile_removal(store.as_ref(), &intent) {
                 tracing::warn!(code = "model_removal_reconciliation_deferred", profile = %intent.profile, error = %error, "Model removal reconciliation deferred");
@@ -251,67 +124,22 @@ impl ModelManagement {
         Ok(self)
     }
 
-    fn reconcile_removal(
-        &self,
-        store: &dyn DownloadJobStore,
-        intent: &RemovalIntent,
-    ) -> Result<(), DownloadError> {
-        let artifact = self
-            .jobs
-            .lock()
-            .map_err(|_| DownloadError::Unavailable)?
-            .entries
-            .iter()
-            .find(|job| {
-                job.artifact.profile == intent.profile && job.artifact.sha256 == intent.fingerprint
-            })
-            .map(|job| job.artifact.clone());
-        if let Some(artifact) = artifact {
-            let current = self.artifacts.removal_identity(&artifact)?;
-            if current
-                .as_ref()
-                .is_none_or(|(_, identity)| *identity == intent.identity)
-            {
-                let finish = || {
-                    if current.is_some() {
-                        self.artifacts
-                            .remove_if_identity(&artifact, &intent.identity)?;
-                    }
-                    self.mark_verified(&artifact, false)?;
-                    store.remove_download_job(&intent.profile)
-                };
-                if current.is_some() {
-                    if let Some(usage) = &self.usage {
-                        usage.with_removal(&intent.profile, &finish)?;
-                    } else {
-                        finish()?;
-                    }
-                } else {
-                    finish()?;
-                }
-                if let Some(job) = self
-                    .jobs
-                    .lock()
-                    .map_err(|_| DownloadError::Unavailable)?
-                    .entries
-                    .iter_mut()
-                    .find(|job| job.artifact.profile == intent.profile)
-                {
-                    job.verified = job.artifact.remote_file.is_none();
-                    job.clear();
-                }
-            }
-        }
-        store.clear_removal(&intent.profile)
-    }
-
     fn persist(
         &self,
         artifact: &Artifact,
         operation_id: Option<&str>,
         phase: SavedPhase,
     ) -> Result<(), DownloadError> {
-        if let Some(store) = &self.job_store {
+        Self::persist_job(self.job_store.as_deref(), artifact, operation_id, phase)
+    }
+
+    fn persist_job(
+        store: Option<&dyn DownloadJobStore>,
+        artifact: &Artifact,
+        operation_id: Option<&str>,
+        phase: SavedPhase,
+    ) -> Result<(), DownloadError> {
+        if let Some(store) = store {
             let operation_id = operation_id.ok_or(DownloadError::Unavailable)?;
             store.save_download_job(&phase.record(artifact, operation_id))?;
         }
@@ -411,105 +239,6 @@ impl ModelManagement {
         let profile = jobs.entries[index].artifact.profile.to_string();
         self.start(&mut jobs.entries[index], index, None, None)?;
         Ok(profile)
-    }
-
-    /// Removes a catalog artifact after checking that installation and inference are idle.
-    /// # Errors
-    /// Returns a typed error for an unknown, busy, or inaccessible artifact.
-    pub fn removal_plan(&self, profile: &str) -> Result<RemovalPlan, DownloadError> {
-        let jobs = self.jobs.lock().map_err(|_| DownloadError::Unavailable)?;
-        let job = jobs
-            .entries
-            .iter()
-            .find(|job| job.artifact.profile == profile)
-            .ok_or(DownloadError::UnknownProfile)?;
-        if job.selecting || matches!(job.phase, Phase::Active(_)) || job.phase.can_discard() {
-            return Err(DownloadError::InUse);
-        }
-        if let Some(usage) = &self.usage
-            && usage.deletion_block(profile)?.is_some()
-        {
-            return Err(DownloadError::InUse);
-        }
-        let (bytes, identity) = self
-            .artifacts
-            .removal_identity(&job.artifact)?
-            .ok_or(DownloadError::StaleRemoval)?;
-        Ok(RemovalPlan {
-            profile: profile.to_owned(),
-            bytes,
-            identity,
-        })
-    }
-
-    /// # Errors
-    /// Rejects managed files without an identity or any busy or inaccessible model.
-    pub fn remove(&self, profile: &str) -> Result<(), DownloadError> {
-        if self.artifacts.requires_guarded_removal() {
-            return Err(DownloadError::StaleRemoval);
-        }
-        self.remove_guarded(profile, None)
-    }
-
-    /// # Errors
-    /// Rejects stale identities, busy models, or storage failures.
-    pub fn remove_guarded(
-        &self,
-        profile: &str,
-        identity: Option<&str>,
-    ) -> Result<(), DownloadError> {
-        let mut jobs = self.jobs.lock().map_err(|_| DownloadError::Unavailable)?;
-        if !jobs.accepting {
-            return Err(DownloadError::Unavailable);
-        }
-        let job = jobs
-            .entries
-            .iter_mut()
-            .find(|job| job.artifact.profile == profile)
-            .ok_or(DownloadError::UnknownProfile)?;
-        if job.selecting || matches!(job.phase, Phase::Active(_)) || job.phase.can_discard() {
-            return Err(DownloadError::InUse);
-        }
-        let remove = || {
-            if self.artifacts.requires_guarded_removal() || identity.is_some() {
-                let identity = identity.ok_or(DownloadError::StaleRemoval)?;
-                let current = self.artifacts.removal_identity(&job.artifact)?;
-                if let Some((_, current)) = current {
-                    if current != identity {
-                        return Err(DownloadError::StaleRemoval);
-                    }
-                    if self.artifacts.requires_guarded_removal() {
-                        let store = self.job_store.as_ref().ok_or(DownloadError::Unavailable)?;
-                        store.save_removal(&RemovalIntent {
-                            profile: profile.to_owned(),
-                            fingerprint: job.artifact.sha256.to_string(),
-                            identity: identity.to_owned(),
-                        })?;
-                    }
-                    self.artifacts.remove_if_identity(&job.artifact, identity)?;
-                }
-                self.mark_verified(&job.artifact, false)?;
-            } else {
-                self.artifacts.remove(&job.artifact)?;
-                self.mark_verified(&job.artifact, false)?;
-            }
-            Ok(())
-        };
-        if let Some(usage) = &self.usage {
-            usage.with_removal(profile, &remove)?;
-        } else {
-            remove()?;
-        }
-        self.clear_job(profile)?;
-        if self.artifacts.requires_guarded_removal() {
-            self.job_store
-                .as_ref()
-                .ok_or(DownloadError::Unavailable)?
-                .clear_removal(profile)?;
-        }
-        job.verified = job.artifact.remote_file.is_none();
-        job.clear();
-        Ok(())
     }
 
     /// Starts one supervised installation for a catalog profile.
@@ -648,7 +377,7 @@ impl ModelManagement {
         }
         let operation_id = match &job.operation_id {
             Some(id) => id.clone(),
-            None => crate::runtime::entropy::random_uuid()
+            None => crate::entropy::random_uuid()
                 .map_err(|_| DownloadError::Unavailable)?
                 .to_string(),
         };
@@ -664,9 +393,13 @@ impl ModelManagement {
             let outcome = downloads
                 .install(&artifact, receiver, stage_sender, setup_allowance)
                 .await;
-            if let Ok(mut jobs) = downloads.jobs.lock() {
-                downloads.finish(&mut jobs.entries[index], &operation_id, outcome);
-            }
+            // Publication writes the artifact and job journals under the same state lock.
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut jobs) = downloads.jobs.lock() {
+                    downloads.finish(&mut jobs.entries[index], &operation_id, outcome);
+                }
+            })
+            .await;
         });
         job.phase = Phase::Active(Transfer { task, pause, stage });
         Ok(())
@@ -774,85 +507,6 @@ impl ModelManagement {
         Ok(())
     }
 
-    pub(super) fn reserve_embedding(
-        self: &Arc<Self>,
-        profile: &str,
-    ) -> Result<EmbeddingSelectionLease, DownloadError> {
-        let mut jobs = self.jobs.lock().map_err(|_| DownloadError::Unavailable)?;
-        if !jobs.accepting {
-            return Err(DownloadError::Unavailable);
-        }
-        let job = jobs
-            .entries
-            .iter_mut()
-            .find(|job| {
-                job.artifact.profile == profile && Self::setup_embedding_allowed(&job.artifact)
-            })
-            .ok_or(DownloadError::UnknownProfile)?;
-        if job.selecting || matches!(job.phase, Phase::Active(_)) {
-            return Err(DownloadError::InUse);
-        }
-        if !job.verified || !matches!(job.phase, Phase::Idle) {
-            return Err(DownloadError::UnknownProfile);
-        }
-        job.selecting = true;
-        Ok(EmbeddingSelectionLease {
-            downloads: self.clone(),
-            artifact: job.artifact.clone(),
-        })
-    }
-
-    pub(super) fn setup_embedding(&self, profile: &str) -> Result<Artifact, DownloadError> {
-        let artifact = self.artifact(profile)?;
-        if !Self::setup_embedding_allowed(&artifact) {
-            return Err(DownloadError::UnknownProfile);
-        }
-        Ok(artifact)
-    }
-
-    fn setup_embedding_allowed(artifact: &Artifact) -> bool {
-        artifact.profile == PROFILE
-            || (artifact.profile == ALTERNATE_EMBEDDING_PROFILE
-                && artifact.sha256 == ALTERNATE_EMBEDDING_SHA256)
-            || approved_imported_embedding(artifact)
-    }
-
-    pub(super) fn setup_answer(&self, profile: &str) -> Result<Artifact, DownloadError> {
-        let artifact = self.artifact(profile)?;
-        if Self::setup_answer_role(&artifact).is_none() {
-            return if matches!(profile, GENERATION_PROFILE | ALTERNATE_PROFILE) {
-                Err(DownloadError::Unavailable)
-            } else {
-                Err(DownloadError::UnknownProfile)
-            };
-        }
-        Ok(artifact)
-    }
-
-    fn setup_answer_role(artifact: &Artifact) -> Option<SetupRole> {
-        match artifact.profile.as_ref() {
-            GENERATION_PROFILE if artifact.sha256 == GENERATION_SHA256 => {
-                Some(SetupRole::RecommendedAnswer)
-            }
-            ALTERNATE_PROFILE if artifact.sha256 == ALTERNATE_SHA256 => {
-                Some(SetupRole::AlternativeAnswer)
-            }
-            profile
-                if matches!(artifact.kind, Some(ArtifactKind::Generation))
-                    && artifact.remote_file.is_some()
-                    && Model::managed(
-                        profile,
-                        artifact.label.as_deref().unwrap_or_default(),
-                        &artifact.sha256,
-                    )
-                    .is_some() =>
-            {
-                Some(SetupRole::AlternativeAnswer)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn artifact(&self, profile: &str) -> Result<Artifact, DownloadError> {
         self.jobs
             .lock()
@@ -864,139 +518,49 @@ impl ModelManagement {
             .ok_or(DownloadError::UnknownProfile)
     }
 
-    /// # Errors
-    /// Returns an error if the session state or model directory is unreadable.
-    pub async fn snapshot(&self) -> Result<Vec<Snapshot>, DownloadError> {
-        let entries = self
-            .jobs
-            .lock()
-            .map_err(|_| DownloadError::Unavailable)?
-            .entries
-            .iter()
-            .map(|job| {
-                (
-                    job.artifact.clone(),
-                    job.phase.status(),
-                    job.phase.installation_stage(),
-                    job.phase.failure(),
-                    job.verified,
-                    job.operation_id.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut catalog = Vec::with_capacity(entries.len());
-        for (model, phase, stage, failure, verified, operation_id) in entries {
-            catalog.push(
-                self.snapshot_model(model, phase, stage, failure, verified, operation_id)
-                    .await?,
-            );
-        }
-        Ok(catalog)
-    }
-
-    async fn snapshot_model(
-        &self,
-        model: Artifact,
-        phase: State,
-        installation_stage: Option<InstallationStage>,
-        failure: Option<DownloadError>,
-        verified: bool,
-        operation_id: Option<String>,
-    ) -> Result<Snapshot, DownloadError> {
-        let disk = self.artifacts.local_state(&model).await?;
-        let state = if phase == State::NotInstalled && verified && disk.installed {
-            State::Installed
-        } else {
-            phase
-        };
-        let deletion_block = self
-            .usage
-            .as_ref()
-            .map(|usage| usage.deletion_block(&model.profile))
-            .transpose()?
-            .flatten();
-        let setup_role = if Self::setup_embedding_allowed(&model) {
-            Some(SetupRole::OptionalEmbedding)
-        } else {
-            Self::setup_answer_role(&model)
-        };
-        Ok(Snapshot {
-            profile: model.profile,
-            label: model.label,
-            kind: model.kind,
-            source: model.source,
-            setup_role,
-            deletion_block,
-            state,
-            installation_stage,
-            operation_id,
-            downloaded_bytes: if state == State::Installed {
-                model.bytes
-            } else {
-                disk.staged_bytes
-            },
-            total_bytes: model.bytes,
-            error: failure.map(DownloadError::code),
-        })
-    }
-
     pub async fn stop(&self) {
-        let tasks = if let Ok(mut jobs) = self.jobs.lock() {
-            jobs.accepting = false;
-            jobs.entries
-                .iter_mut()
-                .filter_map(|job| {
-                    let (task, phase) = job.interrupt()?;
-                    if let Some(phase) = phase
-                        && self
-                            .persist(&job.artifact, job.operation_id.as_deref(), phase)
-                            .is_err()
-                    {
-                        tracing::warn!(
-                            code = "model_job_persistence_failed",
-                            "Could not save interrupted model download"
-                        );
-                    }
-                    Some(task)
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        for task in &tasks {
-            task.abort();
-        }
-        for task in tasks {
-            let _ = task.await;
-        }
-    }
-}
-
-pub(super) struct EmbeddingSelectionLease {
-    downloads: Arc<ModelManagement>,
-    artifact: Artifact,
-}
-
-impl EmbeddingSelectionLease {
-    pub(super) async fn is_installed(&self) -> Result<bool, DownloadError> {
-        Ok(self
-            .downloads
-            .artifacts
-            .local_state(&self.artifact)
-            .await?
-            .installed)
-    }
-}
-
-impl Drop for EmbeddingSelectionLease {
-    fn drop(&mut self) {
-        if let Ok(mut jobs) = self.downloads.jobs.lock()
-            && let Some(job) = jobs
-                .entries
-                .iter_mut()
-                .find(|job| job.artifact.profile == self.artifact.profile)
-        {
-            job.selecting = false;
-        }
+        let jobs = self.jobs.clone();
+        let store = self.job_store.clone();
+        // Once shutdown starts, finish aborting transfers even if the caller stops waiting.
+        let _ = tokio::spawn(async move {
+            let transfers = tokio::task::spawn_blocking(move || {
+                if let Ok(mut jobs) = jobs.lock() {
+                    jobs.accepting = false;
+                    jobs.entries
+                        .iter_mut()
+                        .filter_map(|job| {
+                            let (transfer, phase) = job.interrupt()?;
+                            if let Some(phase) = phase
+                                && Self::persist_job(
+                                    store.as_deref(),
+                                    &job.artifact,
+                                    job.operation_id.as_deref(),
+                                    phase,
+                                )
+                                .is_err()
+                            {
+                                tracing::warn!(
+                                    code = "model_job_persistence_failed",
+                                    "Could not save interrupted model download"
+                                );
+                            }
+                            Some(transfer)
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default();
+            for transfer in &transfers {
+                transfer.task.abort();
+            }
+            // Keep transfer signals alive while the aborted tasks release their network reservations.
+            for transfer in transfers {
+                let _ = transfer.task.await;
+            }
+        })
+        .await;
     }
 }

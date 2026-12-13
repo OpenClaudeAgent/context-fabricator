@@ -43,6 +43,7 @@ struct InferenceSetupView: View {
   private var archiveAvailable: Bool { runtime?.archiveBytes != nil }
 
   var body: some View {
+    let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 900)
     VStack(alignment: .leading, spacing: 14) {
       Text("Set Up Answers")
         .font(.title2.weight(.semibold))
@@ -51,7 +52,7 @@ struct InferenceSetupView: View {
       Divider().padding(.top, 2)
       footer
     }
-    .padding(24).frame(width: 480, height: 480)
+    .padding(24).frame(width: min(600, screen.width - 48), height: min(560, screen.height - 104))
     .alert(
       "Cancel Waiting Setup?", isPresented: $cancellingWaitingSetup,
       presenting: waitingOperationToCancel
@@ -155,7 +156,11 @@ struct InferenceSetupView: View {
       review(plan)
     }
     if let status = store.status, !settingUpAgain, store.plan == nil {
-      statusContent(status)
+      InferenceSetupProgressView(
+        status: status, profiles: profiles,
+        fallbackAnswerProfile: confirmedProfile ?? choices.defaultAnswer,
+        fallbackEmbeddingProfile: confirmedEmbeddingProfile, inProgress: store.inProgress
+      )
       if let error = status.error {
         Text(locale.localizedKey(error)).font(.caption).foregroundStyle(.secondary)
       }
@@ -198,11 +203,15 @@ struct InferenceSetupView: View {
 
   private var semanticSearchChoice: some View {
     VStack(alignment: .leading, spacing: 7) {
-      Text("Semantic search").font(.headline).accessibilityAddTraits(.isHeader)
-      Toggle("Add semantic search", isOn: $embedding)
-        .toggleStyle(.switch)
-        .disabled(store.requesting)
-        .accessibilityIdentifier("setup-optional-embedding")
+      HStack {
+        Text("Semantic search").font(.headline).accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 12)
+        Toggle("Add semantic search", isOn: $embedding)
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .disabled(store.requesting)
+          .accessibilityIdentifier("setup-optional-embedding")
+      }
       if embedding {
         Picker("Semantic search", selection: $embeddingProfile) {
           Text("Automatic").tag("")
@@ -404,6 +413,9 @@ struct InferenceSetupView: View {
   }
   private func optionLabel(_ model: Components.Schemas.ModelDownload) -> String {
     let name = model.label ?? model.profile
+    if model.state == .installed {
+      return "\(name) · \(locale.localized("Already installed"))"
+    }
     let size = bytes(model.totalBytes)
     return model.setupRole == .recommendedAnswer
       ? locale.localized("\(name) · Recommended · \(size)") : "\(name) · \(size)"
@@ -422,82 +434,6 @@ struct InferenceSetupView: View {
       locale.localized("The local inference engine cannot be downloaded.")
     case "storage_limit": locale.localized("There is not enough available storage for this setup.")
     default: locale.localized("Setup is unavailable. Refresh the estimate and try again.")
-    }
-  }
-
-  @ViewBuilder private func statusContent(_ status: Components.Schemas.InferenceSetupStatus)
-    -> some View
-  {
-    let selected = status.selection?.answerProfile ?? confirmedProfile ?? choices.defaultAnswer
-    let downloading = status.phase == .answerWeights || status.phase == .embeddingWeights
-    let stopped = status.phase == .failed || status.phase == .interrupted
-    let isEmbedding =
-      status.phase == .embeddingWeights
-      || (stopped && status.answerReady && status.selection?.embedding == true)
-    let activeProfile =
-      isEmbedding
-      ? (status.selection?.embeddingProfile ?? confirmedEmbeddingProfile)
-      : selected
-    let model = profiles.first { $0.profile == activeProfile }
-    VStack(alignment: .leading, spacing: 10) {
-      Text(modelLabel(activeProfile)).font(.headline)
-        .accessibilityIdentifier("setup-active-model")
-      if let model, downloading || (stopped && model.state == .paused) {
-        downloadProgress(for: model, isEmbedding: isEmbedding)
-      } else if store.inProgress && status.phase != .waitingForArchive {
-        ProgressView(statusText(status)).progressViewStyle(.linear)
-      } else {
-        Text(statusText(status)).font(.callout).foregroundStyle(.secondary)
-      }
-    }
-  }
-
-  private func downloadProgress(
-    for model: Components.Schemas.ModelDownload, isEmbedding: Bool
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(alignment: .firstTextBaseline) {
-        Text(transferLabel(model, isEmbedding: isEmbedding))
-        Spacer(minLength: 12)
-        if model.showsTransferBytes {
-          Text("\(bytes(model.downloadedBytes)) of \(bytes(model.totalBytes))")
-            .monospacedDigit()
-            .accessibilityIdentifier("setup-progress-bytes")
-        }
-      }
-      .font(.callout)
-      if model.state == .installing || model.state == .pausing || model.state == .notInstalled {
-        ModelTransferProgress(model: model)
-          .accessibilityIdentifier("setup-download-progress")
-      }
-      if let source = model.source, let url = URL(string: source.url) {
-        Link(destination: url) { Label(source.label, systemImage: "globe") }
-          .font(.caption)
-          .accessibilityIdentifier("setup-download-source")
-      }
-    }
-    .padding(12)
-    .background(.quaternary, in: .rect(cornerRadius: 8))
-  }
-
-  private func transferLabel(_ model: Components.Schemas.ModelDownload, isEmbedding: Bool) -> String
-  {
-    switch model.state {
-    case .notInstalled: locale.localized("Preparing download…")
-    case .installing:
-      switch model.installationStage {
-      case .verifying: locale.localized("Verifying model file…")
-      case .preparing: locale.localized("Preparing download…")
-      case .transferring, .none:
-        isEmbedding
-          ? locale.localized("Downloading embeddings")
-          : locale.localized("Downloading answer model")
-      }
-    case .pausing: locale.localized("Pausing download…")
-    case .paused: locale.localized("Download paused")
-    case .interrupted: locale.localized("Download interrupted")
-    case .failed: locale.localized("Download failed")
-    case .installed: locale.localized("Download complete")
     }
   }
 
@@ -524,27 +460,6 @@ struct InferenceSetupView: View {
 
   private func bytes(_ count: Int64) -> String {
     count.formatted(.byteCount(style: .file).locale(locale))
-  }
-  private func statusText(_ status: Components.Schemas.InferenceSetupStatus) -> String {
-    switch status.phase {
-    case .waitingForArchive: locale.localized("Choose the runtime ZIP again to continue setup.")
-    case .runtime: locale.localized("Setting up the runtime…")
-    case .answerWeights: locale.localized("Downloading answer weights…")
-    case .activatingAnswer: locale.localized("Activating the answer model…")
-    case .embeddingWeights: locale.localized("Downloading embedding weights…")
-    case .completed:
-      status.answerReady
-        ? locale.localized("Setup completed. Answers are ready.")
-        : locale.localized("Setup completed.")
-    case .failed:
-      status.answerReady
-        ? locale.localized("Setup stopped. Answers are ready.")
-        : locale.localized("Setup failed.")
-    case .interrupted:
-      status.answerReady
-        ? locale.localized("Setup interrupted. Answers are ready.")
-        : locale.localized("Setup interrupted.")
-    }
   }
 }
 

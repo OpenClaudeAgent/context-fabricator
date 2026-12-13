@@ -35,6 +35,7 @@ class LibraryModel final {
     Q_PROPERTY(QString partialSize READ partialSize CONSTANT FINAL)
     Q_PROPERTY(QString size READ size CONSTANT FINAL)
     Q_PROPERTY(bool recommendedForSetup READ recommendedForSetup CONSTANT FINAL)
+    Q_PROPERTY(bool installed READ installed CONSTANT FINAL)
 
     LibraryModel() = default;
     LibraryModel(const openapi::ModelDownload &download, const openapi::ModelStoragePlan &storage);
@@ -59,6 +60,7 @@ class LibraryModel final {
     QString size() const { return formatArtifactSize(totalBytes()); }
     QString setupRole() const { return download_.getSetupRole(); }
     bool recommendedForSetup() const { return setupRole() == QStringLiteral("recommendedAnswer"); }
+    bool preferredForSetup() const { return download_.isPreferredForSetup(); }
     qint64 downloadedBytes() const { return download_.getDownloadedBytes(); }
     qint64 totalBytes() const { return download_.getTotalBytes(); }
     bool installed() const;

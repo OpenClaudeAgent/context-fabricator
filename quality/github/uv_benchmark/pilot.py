@@ -193,7 +193,7 @@ def campaign(args, git, ref, cases, digest, manifest):
                             args.bundle, data, "search", q, mode=mode, repository_id=rid
                         )
                         ms = round((time.monotonic() - t) * 1000, 2)
-                        assert len(hits) <= 20
+                        assert len(hits) <= 50
                         assert len(
                             {(h["source"], h["location"]["startByte"]) for h in hits}
                         ) == len(hits)
@@ -205,6 +205,7 @@ def campaign(args, git, ref, cases, digest, manifest):
                             verify_evidence(
                                 git, h, commit, repository=name, repository_id=rid
                             )
+                        hits = hits[:20]  # Preserve the pilot’s top-20 replay format.
                         rows.append(
                             {
                                 "id": c["id"],

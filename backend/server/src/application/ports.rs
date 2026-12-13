@@ -7,6 +7,11 @@ pub trait Repository: Send + Sync {
     /// Returns a storage error when the status cannot be read.
     fn status(&self) -> Result<Status, Failure>;
     /// # Errors
+    /// Returns a storage error when the index status cannot be read.
+    fn has_answer_evidence(&self) -> Result<bool, Failure> {
+        Ok(self.status()?.indexed_documents > 0)
+    }
+    /// # Errors
     /// Returns a storage error when settings cannot be read.
     fn settings(&self) -> Result<Settings, Failure>;
     /// # Errors

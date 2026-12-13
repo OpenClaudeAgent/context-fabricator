@@ -9,6 +9,11 @@ struct ModelDownloadRow: View {
   let requesting: Bool
   let requestPending: Bool
   let requestFeedback: String?
+  let active: Bool
+  let activating: Bool
+  let activationDisabled: Bool
+  let activationFeedback: String?
+  let activate: (() -> Void)?
   let install: () -> Void
   let pause: () -> Void
   let resume: () -> Void
@@ -46,7 +51,8 @@ struct ModelDownloadRow: View {
         Label(errorMessage, systemImage: "exclamationmark.circle")
           .font(.callout)
           .foregroundStyle(.secondary)
-      } else if model.state == .installed, let block = model.deletionBlock {
+      } else if model.state == .installed, !active, activate == nil, let block = model.deletionBlock
+      {
         Text(block).font(.caption).foregroundStyle(.secondary)
           .lineLimit(1).help(block)
       }
@@ -55,6 +61,12 @@ struct ModelDownloadRow: View {
           .font(.callout)
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("model-request-error-\(model.profile)")
+      }
+      if let activationFeedback {
+        Label(locale.localizedKey(activationFeedback), systemImage: "exclamationmark.circle")
+          .font(.callout)
+          .foregroundStyle(.red)
+          .accessibilityIdentifier("model-activation-error-\(model.profile)")
       }
       if let storage,
         model.state == .notInstalled || model.state == .failed
@@ -103,11 +115,32 @@ struct ModelDownloadRow: View {
     } else if model.state == .pausing {
       ProgressView().controlSize(.small).accessibilityLabel("Pausing download")
     } else if model.state == .installed {
-      Button("Delete Model…", systemImage: "trash", role: .destructive, action: delete)
+      if active {
+        Label("Active", systemImage: "checkmark.circle.fill")
+          .font(.callout.weight(.medium))
+          .foregroundStyle(.green)
+          .accessibilityIdentifier("model-active-\(model.profile)")
+      } else {
+        HStack(spacing: 6) {
+          Button("Delete Model…", systemImage: "trash", role: .destructive, action: delete)
+            .disabled(requestPending || activating || model.deletionBlock != nil)
+            .accessibilityIdentifier("delete-model-\(model.profile)")
+          if let activate {
+            Button(action: activate) {
+              Text("Use for Answers")
+                .opacity(activating ? 0 : 1)
+                .overlay {
+                  if activating { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(activationDisabled || requestPending)
+            .accessibilityLabel(activating ? "Activating the answer model…" : "Use for Answers")
+            .accessibilityIdentifier("model-use-for-answers-\(model.profile)")
+          }
+        }
         .buttonStyle(.bordered)
         .controlSize(.small)
-        .disabled(requestPending || model.deletionBlock != nil)
-        .accessibilityIdentifier("delete-model-\(model.profile)")
+      }
     }
   }
 

@@ -11,6 +11,8 @@ use crate::application::{
 
 mod action_evidence;
 mod answer_history;
+mod benchmark;
+pub use benchmark::benchmark_storage;
 mod corpus;
 mod evidence;
 mod github;
@@ -72,6 +74,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0036_answer_locale.sql"),
     include_str!("migrations/0037_document_vector_profiles.sql"),
     include_str!("migrations/0038_embedding_selection.sql"),
+    include_str!("migrations/0039_localized_history.sql"),
+    "-- 0040: recompute previously limited interior edits from retained blobs",
 ];
 const MAX_DIAGNOSTICS: u16 = 500;
 
@@ -100,8 +104,11 @@ impl SqliteStore {
         let pending = MIGRATIONS
             .get(schema..)
             .ok_or(rusqlite::Error::InvalidQuery)?;
-        for migration in pending {
+        for (index, migration) in pending.iter().enumerate() {
             transaction.execute_batch(migration)?;
+            if schema + index + 1 == 40 {
+                history_search::upgrade_limited(&transaction)?;
+            }
         }
         if !pending.is_empty() {
             let version =
@@ -147,6 +154,14 @@ impl SqliteStore {
 }
 
 impl Repository for SqliteStore {
+    fn has_answer_evidence(&self) -> Result<bool, Failure> {
+        self.read()?
+            .query_row("SELECT EXISTS(SELECT 1 FROM documents)", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage_failure)
+    }
+
     fn status(&self) -> Result<Status, Failure> {
         let database = self.read()?;
         let indexed_documents = database.query_row(

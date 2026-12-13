@@ -7,6 +7,7 @@ LibrarySection {
     id: section
 
     required property ModelLibrary library
+    required property Answers answers
     required property LibraryEntries entries
     signal discardRequested(libraryModel candidate)
 
@@ -22,6 +23,7 @@ LibrarySection {
 
                 Layout.fillWidth: true
                 library: section.library
+                answers: section.answers
                 separator: index > 0
                 onDiscardRequested: function (candidate) {
                     section.discardRequested(candidate);

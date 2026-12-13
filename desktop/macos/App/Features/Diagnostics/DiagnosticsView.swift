@@ -11,13 +11,9 @@ struct DiagnosticsView: View {
   @State private var filter = ""
   @State private var showsTraceLookup = false
   @State private var includesBackgroundChecks = false
-  @State private var traceInput = ""
   @State private var pendingTraceID: String?
 
   private var telemetry: Components.Schemas.TelemetrySnapshot? { store.snapshot?.telemetry }
-  private var traceIDForLookup: String {
-    traceInput.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -33,7 +29,6 @@ struct DiagnosticsView: View {
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
         Button("Open Trace…", systemImage: "waveform.path") {
-          traceInput = ""
           showsTraceLookup = true
         }
         .disabled(store.connection != .ready)
@@ -47,30 +42,14 @@ struct DiagnosticsView: View {
         }
       }
     }
-    .sheet(isPresented: $showsTraceLookup, onDismiss: openPendingTrace) { traceLookup }
-  }
-
-  private var traceLookup: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Open Trace").font(.headline).accessibilityAddTraits(.isHeader)
-      TextField("Trace ID", text: $traceInput)
-        .textFieldStyle(.roundedBorder)
-        .autocorrectionDisabled()
-        .accessibilityIdentifier("diagnostic-trace-id")
-      HStack {
-        Spacer()
-        Button("Cancel") { showsTraceLookup = false }.keyboardShortcut(.cancelAction)
-        Button("Open") {
-          pendingTraceID = traceIDForLookup
+    .sheet(isPresented: $showsTraceLookup, onDismiss: openPendingTrace) {
+      DiagnosticTraceLookup(
+        cancel: { showsTraceLookup = false },
+        select: { id in
+          pendingTraceID = id
           showsTraceLookup = false
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(traceIDForLookup.isEmpty)
-        .accessibilityIdentifier("diagnostic-open-trace")
-      }
+        })
     }
-    .padding(16)
-    .frame(width: 320)
   }
 
   private func openPendingTrace() {
@@ -118,25 +97,35 @@ struct DiagnosticsView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
+  @ViewBuilder private var requestsContent: some View {
+    if store.connection == .ready {
+      DiagnosticAnswerRequestsView(
+        store: store.scope(state: \.answerRequests, action: \.answerRequests),
+        answers: store.scope(state: \.answers, action: \.answers),
+        openTrace: { showTrace($0, nil) })
+    } else {
+      ContentUnavailableView(
+        "Requests Unavailable", systemImage: "bubble.left.and.text.bubble.right"
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
   @ViewBuilder private func signalContent(_ tab: Dashboard.DiagnosticTab) -> some View {
     if tab == .requests {
-      if store.connection == .ready {
-        DiagnosticAnswerRequestsView(
-          store: store.scope(state: \.answerRequests, action: \.answerRequests),
-          answers: store.scope(state: \.answers, action: \.answers),
-          openTrace: { showTrace($0, nil) })
-      } else {
-        ContentUnavailableView(
-          "Requests Unavailable", systemImage: "bubble.left.and.text.bubble.right"
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
+      requestsContent
     } else if tab == .answerUsage {
       AnswerUsageView(
         store: store.scope(state: \.answerUsage, action: \.answerUsage),
         ready: store.connection == .ready, showTrace: showTrace)
     } else if tab == .metrics {
-      DiagnosticMetricsView(snapshot: telemetry, query: filter)
+      DiagnosticMetricsView(
+        snapshot: telemetry, status: store.connection == .ready ? store.snapshot?.status : nil,
+        query: filter
+      )
+      .task(id: store.connection == .ready) {
+        if store.connection == .ready { await store.send(.observeDiagnosticTraffic).finish() }
+      }
     } else if tab == .storage {
       if let telemetry {
         DiagnosticsStorageView(

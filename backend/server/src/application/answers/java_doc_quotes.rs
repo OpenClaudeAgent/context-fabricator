@@ -98,3 +98,28 @@ pub(super) fn is_javadoc_span(source: &Excerpt, range: &Range<usize>, document: 
             .iter()
             .any(|markup| folded_case.contains(markup))
 }
+
+/// Reopen a Java wildcard type argument when the draft inserted whitespace before its closing angle.
+pub(super) fn wildcard_span(source: &Excerpt, quote: &str, document: &str) -> Option<Range<usize>> {
+    let location = source.evidence.location.as_ref()?;
+    if Path::new(&location.path).extension()? != "java" || quote.matches("<? >").count() != 1 {
+        return None;
+    }
+    let absolute = location.start_byte as usize;
+    if document.get(absolute..location.end_byte as usize)? != source.text {
+        return None;
+    }
+    let literal = quote.replace("<? >", "<?>");
+    let mut matches = source.text.match_indices(&literal);
+    let (start, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let bracket = absolute + start + quote.find("<? >")?;
+    let tree = parse_source(document)?;
+    let node = tree
+        .root_node()
+        .descendant_for_byte_range(bracket, bracket + 3)?;
+    (node.kind() == "type_arguments" && node.byte_range() == (bracket..bracket + 3))
+        .then_some(start..start + literal.len())
+}

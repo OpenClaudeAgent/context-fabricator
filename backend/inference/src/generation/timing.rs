@@ -15,6 +15,21 @@ pub struct GenerationTiming {
 }
 
 impl GenerationTiming {
+    pub(super) fn combined(self, other: Self) -> Self {
+        Self {
+            cached_prompt_tokens: self
+                .cached_prompt_tokens
+                .saturating_add(other.cached_prompt_tokens),
+            processed_prompt_tokens: self
+                .processed_prompt_tokens
+                .saturating_add(other.processed_prompt_tokens),
+            generated_tokens: self.generated_tokens.saturating_add(other.generated_tokens),
+            prompt_micros: self.prompt_micros.saturating_add(other.prompt_micros),
+            generation_micros: self
+                .generation_micros
+                .saturating_add(other.generation_micros),
+        }
+    }
     pub(super) fn from_llama(timing: &Value) -> Option<Self> {
         Some(Self {
             cached_prompt_tokens: count(&timing["cache_n"])?,

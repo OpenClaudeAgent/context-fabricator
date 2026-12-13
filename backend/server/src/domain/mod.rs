@@ -1,4 +1,5 @@
 pub mod corpus;
+pub(crate) mod declarations;
 pub mod github;
 pub(crate) mod java;
 pub mod model;

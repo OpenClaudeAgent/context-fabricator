@@ -91,7 +91,7 @@ SurfaceDialog {
         Label {
             Layout.fillWidth: true
             visible: tabs.currentIndex !== TraceInspectorDialog.Answer && text.length > 0
-            text: dialog.inspector.busy ? qsTr("Loading trace…") : dialog.inspector.feedback
+            text: dialog.inspector.feedback
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
@@ -181,11 +181,12 @@ SurfaceDialog {
             }
 
             ColumnLayout {
-                Label {
+                PanelState {
                     Layout.fillWidth: true
-                    visible: dialog.inspector.selectedIndex < 0 && !dialog.inspector.busy
-                    text: qsTr("No Spans in the Loaded Records")
-                    wrapMode: Text.WordWrap
+                    Layout.fillHeight: true
+                    visible: dialog.inspector.selectedIndex < 0
+                    loading: dialog.inspector.busy
+                    message: loading ? qsTr("Loading trace…") : qsTr("No Spans in the Loaded Records")
                 }
 
                 GridLayout {
@@ -225,11 +226,12 @@ SurfaceDialog {
             }
 
             ColumnLayout {
-                Label {
+                PanelState {
                     Layout.fillWidth: true
-                    visible: traceLogs.count === 0 && !dialog.inspector.busy
-                    text: qsTr("No Logs in the Loaded Records")
-                    wrapMode: Text.WordWrap
+                    Layout.fillHeight: true
+                    visible: traceLogs.count === 0
+                    loading: dialog.inspector.busy
+                    message: loading ? qsTr("Loading trace…") : qsTr("No Logs in the Loaded Records")
                 }
                 ListView {
                     id: traceLogs
@@ -238,6 +240,7 @@ SurfaceDialog {
                     Layout.fillHeight: true
                     spacing: 8
                     clip: true
+                    visible: count > 0
                     model: dialog.inspector.logs
                     ScrollBar.vertical: ScrollBar {
                         id: logsScroll

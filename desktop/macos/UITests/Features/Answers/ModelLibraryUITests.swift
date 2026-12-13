@@ -24,7 +24,10 @@ final class ModelLibraryUITests: XCTestCase {
     app.launchEnvironment["CTXFAB_TEST_HUGGING_FACE_PORT"] = port
     _ = try launchLibrary(in: app, directory: directory, bundledRuntime: true)
     _ = try BackendEndpoint.read(in: directory)
-    let setup = app.buttons["set-up-answers"]
+    let manage = app.buttons["manage-models"]
+    XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    manage.click()
+    let setup = app.buttons["Set Up Answers…"]
     XCTAssertTrue(setup.wait(for: \.isHittable, toEqual: true, timeout: 10))
     setup.click()
     selectQ5ForSetup(in: app)
@@ -98,12 +101,17 @@ final class ModelLibraryUITests: XCTestCase {
       q5.label.contains(2_889_514_080.formatted(.byteCount(style: .file))))
     let embedding = semanticSearchToggle(in: app)
     XCTAssertTrue(embedding.isHittable)
+    let review = app.buttons["Review Setup"]
+    XCTAssertEqual(embedding.frame.maxX, review.frame.maxX, accuracy: 4)
+    let footer = review.frame
     embedding.click()
     let q8 = app.radioButtons.matching(
       NSPredicate(format: "label CONTAINS %@", "Qwen3 Embedding 0.6B · Q8_0")
     ).firstMatch
     XCTAssertTrue(q8.waitForExistence(timeout: 5))
     XCTAssertTrue(q8.label.contains(639_150_592.formatted(.byteCount(style: .file))))
+    XCTAssertEqual(review.frame, footer)
+    captureWindow("Set Up Answers - Semantic search enabled", in: app)
     embedding.click()
     q5.click()
     captureWindow("Model setup choices", in: app)

@@ -1,5 +1,6 @@
 //! Normalized local corpus and atomic checkpoint contract.
 
+pub(crate) mod markdown;
 pub mod passage;
 pub mod snapshot;
 

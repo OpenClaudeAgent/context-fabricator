@@ -141,7 +141,7 @@ mod tests {
         )?;
         let (hits, ranking) = fuse(&query, branch("lexical"), branch("dense"), true);
         let ranking = ranking.ok_or(crate::application::Failure::Storage)?;
-        assert_eq!(ranking.candidates.len(), 40);
+        assert_eq!(ranking.candidates.len(), 2 * MAX_RESULTS);
         let promoted = &ranking.candidates[4];
         assert_eq!(promoted.lexical_rank, Some(1));
         assert_eq!(promoted.dense_rank, None);
@@ -150,11 +150,13 @@ mod tests {
         assert!(promoted.lexical_promoted);
         assert!((promoted.score - 1.0 / 61.0).abs() < f64::EPSILON);
         assert!(
-            ranking.candidates[20..]
+            ranking.candidates[MAX_RESULTS..]
                 .iter()
                 .all(|candidate| candidate.final_rank.is_none())
         );
         assert_eq!(hits.len(), MAX_RESULTS);
+        assert_eq!(hits.len(), 50);
+        assert_eq!(ranking.candidates[49].final_rank, Some(50));
         let head: Vec<_> = hits.iter().take(5).map(|hit| hit.source.as_str()).collect();
         assert_eq!(
             head,

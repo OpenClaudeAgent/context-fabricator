@@ -4,7 +4,7 @@ pub const USAGE: &str = concat!(
     "Usage: ctxfab [--trace] <command>\n",
     "Commands: status | settings | diagnostics | retrieval | ",
     "search QUERY [--mode bm25|semantic|hybrid] [--repository-id ID --branch NAME] | ",
-    "ask QUERY [--request-id UUID] [--repository-id ID --branch NAME ",
+    "ask QUERY [--evidence-review on|off] [--inspect-pipeline on|off] [--request-id UUID] [--repository-id ID --branch NAME ",
     "[--history-commit SHA | --actions-run-id ID --actions-run-attempt N]] | ",
     "cancel UUID | models | use-model PROFILE | model-downloads | install-model PROFILE | ",
     "pause-model PROFILE | resume-model PROFILE | discard-model-download PROFILE | ",
@@ -14,6 +14,7 @@ pub const USAGE: &str = concat!(
     "setup-plan hosted|localArchive answers|hybrid [PROFILE] | ",
     "setup-start PLAN_JSON OPERATION_UUID [ZIP] | setup-status | ",
     "setup-archive OPERATION_UUID ZIP | setup-cancel-archive OPERATION_UUID | ",
+    "benchmark prepare REPOSITORY REVISION | benchmark cancel UUID | ",
     "github-actions REPOSITORY_ID | github-graph ID --branch NAME [--root PATH --symbol NAME]",
 );
 
@@ -30,6 +31,11 @@ pub enum Command<'a> {
     ControlDownload(&'a str, &'static str),
     DiscardDownload(&'a str),
     GitHubActions(i64),
+    PrepareBenchmark {
+        repository: &'a str,
+        revision: &'a str,
+    },
+    CancelBenchmarkPreparation(Uuid),
     GitHubGraph {
         id: i64,
         branch: &'a str,
@@ -75,6 +81,8 @@ pub struct QueryOptions<'a> {
     pub repository_id: Option<i64>,
     pub branch: Option<&'a str>,
     pub request_id: Option<Uuid>,
+    pub review_evidence: Option<bool>,
+    pub inspect_pipeline: Option<bool>,
     pub history_commit: Option<&'a str>,
     pub actions_run_id: Option<i64>,
     pub actions_run_attempt: Option<u32>,
@@ -93,6 +101,13 @@ impl<'a> Command<'a> {
             ["settings"] => Self::Read("/v1/settings"),
             ["diagnostics"] => Self::Read("/v1/diagnostics"),
             ["retrieval"] => Self::Read("/v1/retrieval"),
+            ["benchmark", "prepare", repository, revision] => Self::PrepareBenchmark {
+                repository,
+                revision,
+            },
+            ["benchmark", "cancel", id] => Self::CancelBenchmarkPreparation(
+                Uuid::parse_str(id).map_err(|_| ParseError::Usage)?,
+            ),
             ["models"] => Self::Read("/v1/generation/models"),
             ["model-downloads"] => Self::Read("/v1/model-downloads"),
             ["runtime-status"] => Self::Read("/v1/runtime"),
@@ -189,6 +204,20 @@ impl<'a> QueryOptions<'a> {
                         && matches!(value, "bm25" | "semantic" | "hybrid") =>
                 {
                     options.mode = Some(value);
+                }
+                "--evidence-review" if !search && options.review_evidence.is_none() => {
+                    options.review_evidence = Some(match value {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(ParseError::Usage),
+                    });
+                }
+                "--inspect-pipeline" if !search && options.inspect_pipeline.is_none() => {
+                    options.inspect_pipeline = Some(match value {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(ParseError::Usage),
+                    });
                 }
                 "--request-id" if !search && options.request_id.is_none() => {
                     options.request_id =

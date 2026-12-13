@@ -35,17 +35,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
-    Label {
-        Layout.fillWidth: true
-        visible: records.count === 0
-        text: list.diagnostics.busy ? qsTr("Loading diagnostics…") : !list.diagnostics.ready ? qsTr("Diagnostics unavailable") : list.showsMetrics ? qsTr("No metrics match this filter") : qsTr("No recorded spans match this filter")
-        color: Theme.muted
-        wrapMode: Text.WordWrap
-    }
-
     Repeater {
-        id: records
-
         model: list.showsMetrics ? list.diagnostics.metrics : list.diagnostics.traces
 
         delegate: DiagnosticSignalRow {

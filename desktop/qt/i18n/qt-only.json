@@ -1,4 +1,40 @@
 {
+  "%1 min ago": {
+    "de": "Vor %1 Min.",
+    "es": "Hace %1 min",
+    "fr": "Il y a %1 min",
+    "it": "%1 min fa",
+    "ja": "%1 分前",
+    "pt": "Há %1 min",
+    "zh-Hans": "%1 分钟前"
+  },
+  "%1 hr ago": {
+    "de": "Vor %1 Std.",
+    "es": "Hace %1 h",
+    "fr": "Il y a %1 h",
+    "it": "%1 h fa",
+    "ja": "%1 時間前",
+    "pt": "Há %1 h",
+    "zh-Hans": "%1 小时前"
+  },
+  "%1 d ago": {
+    "de": "Vor %1 T.",
+    "es": "Hace %1 d",
+    "fr": "Il y a %1 j",
+    "it": "%1 g fa",
+    "ja": "%1 日前",
+    "pt": "Há %1 d",
+    "zh-Hans": "%1 天前"
+  },
+  "Benchmark Questions": {
+    "fr": "Questions de benchmark",
+    "de": "Testfragen",
+    "es": "Preguntas de prueba",
+    "it": "Domande di benchmark",
+    "pt": "Perguntas de benchmark",
+    "ja": "ベンチマークの質問",
+    "zh-Hans": "基准测试问题"
+  },
   "Applying setup…": {
     "fr": "Application de la configuration…",
     "de": "Einrichtung wird angewendet …",
@@ -781,5 +817,14 @@
     "pt": "Atualize para carregar as execuções do fluxo.",
     "ja": "更新してワークフローの実行を読み込んでください。",
     "zh-Hans": "刷新以加载工作流运行。"
+  },
+  "The selected workflow run is unavailable. Choose another question or re-enable the run in Sources.": {
+    "fr": "L’exécution sélectionnée est indisponible. Choisissez une autre question ou réactivez-la dans les sources.",
+    "de": "Der gewählte Workflow-Lauf ist nicht verfügbar. Wählen Sie eine andere Frage oder aktivieren Sie den Lauf in den Quellen erneut.",
+    "es": "La ejecución seleccionada no está disponible. Elige otra pregunta o vuelve a activarla en Fuentes.",
+    "it": "L’esecuzione selezionata non è disponibile. Scegli un’altra domanda o riattiva l’esecuzione in Fonti.",
+    "pt": "A execução selecionada não está disponível. Escolha outra pergunta ou reative a execução em Fontes.",
+    "ja": "選択した実行は利用できません。別の質問を選ぶか、ソースで実行を再度有効にしてください。",
+    "zh-Hans": "所选运行不可用。请选择其他问题，或在来源中重新启用该运行。"
   }
 }

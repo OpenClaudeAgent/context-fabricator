@@ -1,19 +1,14 @@
 use axum::extract::{Query, State, rejection::QueryRejection};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Extension, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 
-use super::{
-    Api,
-    request_trace::RequestTrace,
-    response::{failure, read},
-    retrieval::retrieval_response,
-};
+use super::{Api, request_trace::RequestTrace, response::failure, retrieval::retrieval_rejection};
 use crate::application::{
     Failure, SearchQuery,
-    retrieval::{Mode, RetrievalError},
-    telemetry::{Event, Stage},
+    retrieval::{Mode, SearchError, search_request},
+    telemetry::Event,
 };
 
 pub(super) fn routes() -> Router<Api> {
@@ -45,42 +40,20 @@ async fn search(
         Ok(value) => value,
         Err(error) => return failure(error),
     };
-    let telemetry = api.telemetry.clone();
-    let link = request.link();
-    if mode != Mode::Bm25 {
-        let mut vector_span = telemetry
-            .as_ref()
-            .map(|observer| observer.start(Stage::VectorRetrieval, link));
-        return retrieval_response(move || {
-            let ranked = api
-                .retrieval
-                .ok_or(RetrievalError::NotConfigured)
-                .and_then(|retrieval| {
-                    retrieval.search_ranked(&query, mode, vector_span.is_some(), false, || None)
-                });
-            if let Some(mut span) = vector_span.take() {
-                if let Ok(result) = &ranked
-                    && let Some(ranking) = &result.fusion
-                {
-                    span.fusion_ranking(ranking);
-                }
-                span.finish(ranked.is_ok());
-            }
-            ranked.map(|result| result.original)
-        })
-        .await;
-    }
-    read(api, move |store| {
-        let lookup = telemetry
-            .as_ref()
-            .map(|observer| observer.start(Stage::LexicalLookup, link));
-        let result = store.search(&query);
-        if let Some(lookup) = lookup {
-            lookup.finish(result.is_ok());
-        }
-        result
-    })
+    match search_request(
+        api.repository,
+        api.retrieval,
+        api.telemetry,
+        request.link(),
+        query,
+        mode,
+    )
     .await
+    {
+        Ok(hits) => Json(hits).into_response(),
+        Err(SearchError::Storage(error)) => failure(error),
+        Err(SearchError::Retrieval(error)) => retrieval_rejection(error),
+    }
 }
 
 #[derive(Deserialize)]

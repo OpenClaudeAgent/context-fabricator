@@ -13,8 +13,8 @@ SurfaceDialog {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(550, parent.width - 24)
-    height: Math.min(550, parent.height - 24)
+    width: Math.min(610, parent.width - 24)
+    height: Math.min(740, parent.height - 24)
     modal: true
     visible: github.draftOpen
     closePolicy: github.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
@@ -45,6 +45,7 @@ SurfaceDialog {
     ScrollView {
         id: scroll
 
+        objectName: "githubRepositoryScroll"
         anchors.fill: parent
         contentWidth: availableWidth
 
@@ -52,12 +53,23 @@ SurfaceDialog {
             width: scroll.availableWidth
             spacing: 8
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                text: editor.github.feedback
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                visible: text.length > 0
+                visible: editor.github.feedback.length > 0
+
+                Label {
+                    Layout.fillWidth: true
+                    text: editor.github.feedback
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                }
+                ActionButton {
+                    objectName: "githubRepositoryConfigureSso"
+                    visible: editor.github.repositorySsoRequired
+                    enabled: !editor.github.busy
+                    text: qsTr("Configure SSO")
+                    onClicked: editor.github.openClassicTokenPage(true) // qmllint disable compiler
+                }
             }
 
             Label {
@@ -69,6 +81,7 @@ SurfaceDialog {
             }
 
             RowLayout {
+                Layout.alignment: Qt.AlignRight
                 visible: editor.github.draftNeedsReview
                 enabled: !editor.github.busy
 
@@ -144,6 +157,11 @@ SurfaceDialog {
                     visible: editor.github.branchesLoaded && editor.github.matchingBranches.length === 0
                     text: editor.github.branches.length === 0 ? qsTr("No branches found") : qsTr("No matching branches")
                     wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                Item {
+                    visible: !editor.github.branchesLoaded
+                    Layout.fillWidth: true
                 }
 
                 ActionButton {
@@ -153,63 +171,91 @@ SurfaceDialog {
                 }
             }
 
-            Label {
-                text: qsTr("Refresh interval")
+            SettingRow {
+                label: qsTr("Refresh interval")
+
+                SpinBox {
+                    id: interval
+
+                    Accessible.name: qsTr("Refresh interval")
+                    from: editor.github.minimumInterval
+                    to: editor.github.maximumInterval
+                    editable: true
+                    enabled: !editor.github.busy
+                }
             }
 
-            SpinBox {
-                id: interval
-
-                Accessible.name: qsTr("Refresh interval")
-                from: editor.github.minimumInterval
-                to: editor.github.maximumInterval
-                editable: true
-                enabled: !editor.github.busy
-            }
-
-            GridLayout {
+            SurfaceGroup {
                 Layout.fillWidth: true
-                columns: scroll.availableWidth >= 390 ? 2 : 1
-                columnSpacing: 14
-                rowSpacing: 4
-                enabled: !editor.github.busy
+                objectName: "githubSourcesSection"
+                title: qsTr("Sources")
 
-                CheckBox {
-                    id: files
-                    text: qsTr("Branch files")
-                }
-                CheckBox {
-                    id: history
-                    text: qsTr("Commit history")
-                }
-                CheckBox {
-                    id: actions
-                    objectName: "githubActionsFeature"
-                    text: qsTr("GitHub Actions")
-                }
-                CheckBox {
-                    id: graph
-                    text: qsTr("Code graph")
+                ColumnLayout {
+                    anchors.fill: parent
+                    enabled: !editor.github.busy
+
+                    SourceSwitch {
+                        id: files
+                        label: qsTr("Branch files")
+                        controlName: "githubBranchFilesFeature"
+                    }
+                    SurfaceDivider {}
+                    SourceSwitch {
+                        id: history
+                        label: qsTr("Commit history")
+                        controlName: "githubHistoryFeature"
+                    }
+                    SurfaceDivider {}
+                    SourceSwitch {
+                        id: actions
+                        label: qsTr("GitHub Actions")
+                        controlName: "githubActionsFeature"
+                    }
+                    SurfaceDivider {}
+                    SourceSwitch {
+                        id: graph
+                        label: qsTr("Code graph")
+                        controlName: "githubGraphFeature"
+                    }
                 }
             }
 
-            ActionButton {
+            SurfaceGroup {
+                Layout.fillWidth: true
                 visible: editor.github.editing
-                enabled: !editor.github.busy
-                text: qsTr("Manage Token…")
-                onClicked: editor.manageTokenRequested()
-            }
+                objectName: "githubAccessSection"
+                title: qsTr("Repository Access")
 
-            ActionButton {
-                visible: editor.github.editing
-                enabled: !editor.github.busy && !editor.github.draftNeedsReview && editor.github.credential === GitHubConnector.Connected
-                text: qsTr("Check Access")
-                onClicked: editor.github.verifyAccess() // qmllint disable compiler
-            }
+                ColumnLayout {
+                    anchors.fill: parent
 
-            Label {
-                visible: editor.github.editing
-                text: editor.github.draftVerified ? qsTr("Access verified") : qsTr("Access unverified")
+                    MetricRow {
+                        title: qsTr("Status")
+                        value: editor.github.draftVerified ? qsTr("Access verified") : qsTr("Access unverified")
+                    }
+                    SurfaceDivider {}
+                    SettingRow {
+                        label: qsTr("Credentials")
+
+                        ActionButton {
+                            objectName: "githubRepositoryManageToken"
+                            enabled: !editor.github.busy
+                            text: qsTr("Manage Token…")
+                            onClicked: editor.manageTokenRequested()
+                        }
+                    }
+                    SurfaceDivider {}
+                    SettingRow {
+                        label: qsTr("Verification")
+
+                        ActionButton {
+                            objectName: "githubRepositoryCheckAccess"
+                            enabled: !editor.github.busy && !editor.github.draftNeedsReview && editor.github.credential === GitHubConnector.Connected
+                            text: qsTr("Check Access")
+                            onClicked: editor.github.verifyAccess() // qmllint disable compiler
+                        }
+                    }
+                }
             }
 
             GitHubCollectionSection {
@@ -220,12 +266,16 @@ SurfaceDialog {
                 onRefreshRequested: editor.github.refreshBranch() // qmllint disable compiler
             }
 
-            ActionButton {
-                objectName: "githubBrowseGraph"
+            SettingRow {
                 visible: editor.github.canBrowseGraph
-                enabled: !editor.github.busy
-                text: qsTr("Browse Code Graph…")
-                onClicked: editor.github.browseGraph() // qmllint disable compiler
+                label: qsTr("Indexed symbols")
+
+                ActionButton {
+                    objectName: "githubBrowseGraph"
+                    enabled: !editor.github.busy
+                    text: qsTr("Browse Code Graph…")
+                    onClicked: editor.github.browseGraph() // qmllint disable compiler
+                }
             }
 
             SurfaceGroup {
@@ -250,10 +300,8 @@ SurfaceDialog {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                     }
-                    Flow {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: implicitHeight
-                        spacing: 8
+                    SettingRow {
+                        label: qsTr("Workflow runs")
 
                         ActionButton {
                             objectName: "githubViewActions"
@@ -261,6 +309,11 @@ SurfaceDialog {
                             enabled: !editor.github.busy
                             onClicked: editor.githubActions.show() // qmllint disable compiler
                         }
+                    }
+                    SurfaceDivider {}
+                    SettingRow {
+                        label: qsTr("Workflow collection")
+
                         ActionButton {
                             objectName: "githubRefreshRepositoryActions"
                             text: qsTr("Refresh Now")
@@ -288,6 +341,7 @@ SurfaceDialog {
                     spacing: 8
 
                     ActionButton {
+                        Layout.alignment: Qt.AlignRight
                         objectName: "githubRefreshHistory"
                         text: qsTr("Refresh History")
                         enabled: editor.github.canRefreshHistory && !editor.github.busy && !editor.githubActions.busy
@@ -336,22 +390,27 @@ SurfaceDialog {
                         wrapMode: Text.WordWrap
                     }
                     ActionButton {
+                        Layout.alignment: Qt.AlignRight
                         visible: editor.github.draftDataFeedback.length > 0
                         enabled: !editor.github.busy
                         text: qsTr("Reload")
                         onClicked: editor.github.loadDraftData() // qmllint disable compiler
                     }
-                    Flow {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: implicitHeight
+                    SettingRow {
+                        label: qsTr("Stored on disk")
                         enabled: !editor.github.busy && !editor.github.draftNeedsReview
-                        spacing: 8
 
                         ActionButton {
                             objectName: "githubPurgeData"
                             text: qsTr("Delete Local Data…")
                             onClicked: purge.open()
                         }
+                    }
+                    SurfaceDivider {}
+                    SettingRow {
+                        label: qsTr("Configured repository")
+                        enabled: !editor.github.busy && !editor.github.draftNeedsReview
+
                         ActionButton {
                             text: qsTr("Remove Repository")
                             onClicked: removal.open()
@@ -359,6 +418,37 @@ SurfaceDialog {
                     }
                 }
             }
+        }
+    }
+
+    component SettingRow: RowLayout {
+        id: row
+        required property string label
+
+        Layout.fillWidth: true
+        Layout.minimumHeight: 34
+        spacing: 10
+
+        Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: row.label
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    component SourceSwitch: SettingRow {
+        id: source
+        property alias checked: toggle.checked
+        required property string controlName
+
+        Switch {
+            id: toggle
+            objectName: source.controlName
+            Accessible.name: source.label
+            palette.dark: enabled ? Theme.primary : Theme.outline
+            palette.midlight: Theme.outline
+            palette.window: Theme.accentText
         }
     }
 

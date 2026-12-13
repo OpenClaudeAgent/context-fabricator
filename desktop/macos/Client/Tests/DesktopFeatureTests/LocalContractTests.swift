@@ -67,10 +67,27 @@ private func verifyBenchmarkCorpusErrors(_ client: SessionClient) async throws {
   } catch let rejection as AnswerRejection {
     #expect(rejection.problemCode == "benchmark_corpus_not_loaded")
   }
+  do {
+    _ = try await client.startBenchmarkPreparation(reference)
+    Issue.record("Expected the missing corpus to block benchmark preparation.")
+  } catch let rejection as AnswerRejection {
+    #expect(rejection.problemCode == "benchmark_corpus_not_loaded")
+  }
   #expect(try await client.status().outboundAttempts == 0)
 }
 
 private func verifyAnswerHistory(_ client: SessionClient) async throws {
+  let unscoped = try await client.resolveAnswerHistoryScope(.init())
+  #expect(unscoped.available && unscoped.repository == nil)
+  let absent = try await client.resolveAnswerHistoryScope(
+    .init(repositoryId: 41, branch: "main"))
+  #expect(!absent.available && absent.repository == nil && absent.alternatives.isEmpty)
+  let readiness = try await client.answerReadiness(
+    repositoryId: nil, branch: nil, includeSearchableRepositories: true,
+    includeSourceFreshness: true)
+  #expect(readiness.searchableRepositories == [])
+  #expect(readiness.sourceFreshness?.sources == [])
+
   let initial = try await client.answerHistorySettings()
   #expect(initial == .init(revision: 0, enabled: false, retentionDays: 30))
   #expect(try await client.answerHistory(beforeId: nil) == .init(entries: []))
@@ -123,6 +140,15 @@ private func verifyModelAndLogCatalogs(_ client: SessionClient) async throws {
     Issue.record("The backend accepted an unknown model.")
   } catch let failure as AnswerRejection {
     #expect(failure.message == "This model profile is not available for download.")
+  }
+  await #expect(throws: AnswerRejection.self) {
+    try await client.pauseModel("unlisted-fixture-profile")
+  }
+  await #expect(throws: AnswerRejection.self) {
+    try await client.resumeModel("unlisted-fixture-profile")
+  }
+  await #expect(throws: AnswerRejection.self) {
+    try await client.discardModelPartial("unlisted-fixture-profile")
   }
   let results = try await client.diagnosticLogs(
     query: "nonexistent-stage", level: .error, beforeId: nil)

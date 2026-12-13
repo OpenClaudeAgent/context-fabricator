@@ -121,7 +121,7 @@ class TraceInspectorTests : public QObject {
         QCOMPARE(detail.fusionCandidates().size(), 2);
         QVERIFY(detail.fusionCandidates().constFirst().value.contains("Lexical #1"));
         QVERIFY(detail.fusionCandidates().constFirst().title.contains("Lexical promotion"));
-        QVERIFY(detail.fusionCandidates().constLast().title.contains("Dropped at top-20 cutoff"));
+        QVERIFY(detail.fusionCandidates().constLast().title.contains("Below fusion cutoff"));
         inspector.selectSpan(inspector.selectedIndex() == 0 ? 1 : 0);
         QCOMPARE(inspector.selected().spanId(), Parent);
         const auto unavailable = inspector.selected().answerDetails();

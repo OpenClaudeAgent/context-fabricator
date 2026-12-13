@@ -1,4 +1,5 @@
 use super::*;
+use ctxfab_server::application::answers::EdgeScope;
 use ctxfab_server::application::answers::EvidenceStore;
 
 #[tokio::test]
@@ -316,6 +317,26 @@ async fn adding_graph_to_published_code_reuses_one_walk_and_keeps_the_previous_c
 
 fn assert_graph_passages(store: &SqliteStore) -> Result<(), Box<dyn Error>> {
     let derived = store.graph_passages("crate::target::graph_example", None, None)?;
+    let scope = ctxfab_server::application::CodeScope {
+        repository_id: 41,
+        branch: "main".into(),
+    };
+    let call = store
+        .graph_call(&scope, "graph_example", None)?
+        .ok_or("resolved call")?;
+    assert!(
+        store
+            .scoped_graph_edge(&scope, "graph_example", EdgeScope::CallInside("call"))?
+            .is_some()
+    );
+    assert!(
+        store
+            .scoped_graph_edge(&scope, "graph_example", EdgeScope::CallInside("other"))?
+            .is_none()
+    );
+    let record = call.graph.ok_or("missing graph citation")?.hit;
+    assert_eq!(record.resolution, "resolved");
+    assert_eq!(record.target.ok_or("target")?.path, "src/target.rs");
     let paths: Vec<_> = derived
         .iter()
         .filter_map(|excerpt| {
@@ -356,5 +377,51 @@ fn assert_no_graph_passages(store: &SqliteStore) -> Result<(), Box<dyn Error>> {
             .graph_passages("crate::target::graph_example", None, None)?
             .is_empty()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unresolved_call_citation_requires_the_exact_published_occurrence()
+-> Result<(), Box<dyn Error>> {
+    let origin = Origin::start().await?;
+    for marker in ["collect-graph", "advance-code", "delete-graph-target"] {
+        std::fs::write(origin.directory.path().join(marker), [])?;
+    }
+    let db = origin.directory.path().join("call-witness.sqlite");
+    let store = Arc::new(SqliteStore::open(&db)?);
+    let app = origin.app(&store, Some(Arc::new(memory::Credentials::default())))?;
+    authorize(&app, 0, FIRST, 200).await?;
+    let mut settings = selection(1, "fixture/alpha", 41);
+    settings["features"] =
+        json!({"currentCode":true,"codeGraph":true,"history":false,"actions":false});
+    call(&app, "PUT", "/v1/github/repositories", settings, 200).await?;
+    call(
+        &app,
+        "POST",
+        "/v1/github/repositories/41/refresh",
+        Value::Null,
+        200,
+    )
+    .await?;
+    let scope = ctxfab_server::application::CodeScope {
+        repository_id: 41,
+        branch: "main".into(),
+    };
+    let proof = store
+        .graph_call(&scope, "graph_example", None)?
+        .ok_or("expected published unresolved call")?;
+    assert_eq!(proof.quote, "graph_example()");
+    let graph = proof.graph.ok_or("graph record")?;
+    assert_eq!(graph.hit.resolution, "unresolved");
+    assert!(graph.hit.target.is_none());
+    assert_eq!(graph.hit.site.path, "src/lib.rs");
+    assert!(
+        store
+            .graph_call(&scope, "graph_example", Some("different()"))?
+            .is_none()
+    );
+    let connection = rusqlite::Connection::open(db)?;
+    assert_eq!(connection.execute("DELETE FROM github_graph_occurrences WHERE name='graph_example' AND record->>'role'='call'",[])?,1);
+    assert!(store.graph_call(&scope, "graph_example", None)?.is_none());
     Ok(())
 }

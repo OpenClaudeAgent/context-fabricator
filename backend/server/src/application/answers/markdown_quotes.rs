@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Parser, Tag};
 
 use ctxfab_inference::generation::Reference;
 
-use super::{Draft, Excerpt, VerifiedQuote, code_quotes, verified_quotes};
+use super::{Draft, Excerpt, VerifiedQuote, citation_validation::verified_quotes, code_quotes};
 
 pub(super) fn reopen_line<'a>(source: &'a Excerpt, quote: &str) -> Option<VerifiedQuote<'a>> {
     let location = source.evidence.location.as_ref()?;
@@ -181,6 +181,7 @@ pub(super) fn relocate(sources: &[Excerpt], draft: &Draft, document: &str) -> Op
         let same_slot = Draft {
             answer: String::new(),
             citations: vec![Reference {
+                byte_span: None,
                 passage: 1,
                 quote: quote.into(),
             }],
@@ -202,6 +203,7 @@ pub(super) fn relocate(sources: &[Excerpt], draft: &Draft, document: &str) -> Op
             slot + 1
         };
         citations.push(Reference {
+            byte_span: None,
             passage,
             quote: reference.quote.clone(),
         });
@@ -317,6 +319,7 @@ mod escaped_lf_tests {
         let draft = |passage, quote: &str| Draft {
             answer: "Test answer.".into(),
             citations: vec![Reference {
+                byte_span: None,
                 passage,
                 quote: quote.into(),
             }],

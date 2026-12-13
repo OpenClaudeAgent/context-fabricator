@@ -247,11 +247,11 @@ ScrollView {
                 onTextEdited: page.preferences.languageFilter = text
             }
 
-            Label {
+            PanelState {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 visible: choices.count === 0
-                text: qsTr("No matching languages")
-                wrapMode: Text.WordWrap
+                message: qsTr("No matching languages")
             }
 
             ListView {
@@ -260,6 +260,7 @@ ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
+                visible: count > 0
                 model: page.preferences.languageChoices
 
                 delegate: ItemDelegate {

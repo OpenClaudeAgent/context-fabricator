@@ -412,6 +412,139 @@ fn stage_history_context(service: &Service, origin: &Path) -> Result<(), TestErr
 }
 
 #[test]
+fn named_python_and_typescript_additions_require_verified_declaration_and_behavior_ranges()
+-> Result<(), TestError> {
+    let (_temp, _fixture, origin, _model, mut service) =
+        history_fixture("--github-fixture", false)?;
+    fs::write(origin.join("history-declarations"), [])?;
+    let child = "b".repeat(40);
+    let parent = "a".repeat(40);
+    assert_eq!(service.request(HISTORY, Some(Value::Null))?.0, 200);
+    let route = format!("{HISTORY}/comparisons/{child}");
+    assert_eq!(service.request(&route, Some(Value::Null))?.0, 200);
+    for (name, path, signature, body) in [
+        (
+            "resolve_stage",
+            "queue.py",
+            "async def resolve_stage(\n    queue,\n):",
+            "return await queue.next(\n        queue.default_options,\n    )",
+        ),
+        (
+            "wrap_payload",
+            "payload.ts",
+            "export async function* wrap_payload(source: Inbox) {",
+            "yield source.payload;",
+        ),
+        (
+            "render_panel",
+            "handler.tsx",
+            "export const render_panel = (title: string) => {",
+            "return <header>{title}</header>;",
+        ),
+    ] {
+        let query = format!("What did adding `{name}` make available in this fixture?");
+        let answer = history_answer(&service, &child, &query)?;
+        assert_eq!(answer["outcome"], "answered", "{query}: {answer}");
+        assert_eq!(answer["text"], body);
+        let citations = answer["citations"].as_array().ok_or("line citations")?;
+        assert_eq!(citations.len(), 2);
+        assert_eq!(
+            citations[0]["quote"].as_str().ok_or("body quote")?.trim(),
+            body
+        );
+        assert_eq!(citations[1]["quote"], signature);
+        assert_added_line_ranges(citations, &parent, &child, path)?;
+    }
+    let combined = history_answer(
+        &service,
+        &child,
+        "What did adding `resolve_stage` make available in this fixture? combined range",
+    )?;
+    assert_eq!(combined["outcome"], "answered");
+    let citations = combined["citations"]
+        .as_array()
+        .ok_or("combined citation")?;
+    assert_eq!(citations.len(), 1);
+    assert!(citations[0]["quote"].as_str().is_some_and(|quote| {
+        quote.starts_with("async def resolve_stage(") && quote.contains("return await queue.next(")
+    }));
+    let separate = history_answer(
+        &service,
+        &child,
+        "What did adding `resolve_stage` make available in this fixture? separate ranges",
+    )?;
+    assert_eq!(separate["outcome"], "answered");
+    let citations = separate["citations"]
+        .as_array()
+        .ok_or("separate citations")?;
+    assert_eq!(citations.len(), 2);
+    assert_eq!(
+        citations[0]["quote"],
+        "async def resolve_stage(\n    queue,\n):"
+    );
+    assert!(
+        citations[1]["quote"]
+            .as_str()
+            .is_some_and(|quote| { quote.trim_start().starts_with("return await queue.next(") })
+    );
+    for name in [
+        "run_stage",
+        "wrap_existing",
+        "fake_step",
+        "existing_step",
+        "changed_payload",
+    ] {
+        let query = format!("What did adding `{name}` make available?");
+        assert_abstained(&history_answer(&service, &child, &query)?);
+    }
+    for invalid in ["forge", "signature only", "other code"] {
+        let query =
+            format!("What did adding `resolve_stage` make available in this fixture? {invalid}");
+        assert_abstained(&history_answer(&service, &child, &query)?);
+    }
+    service.stop()
+}
+
+fn assert_added_line_ranges(
+    citations: &[Value],
+    parent: &str,
+    child: &str,
+    path: &str,
+) -> Result<(), TestError> {
+    for citation in citations {
+        assert_eq!(citation["comparison"]["side"], "after");
+        assert_eq!(citation["comparison"]["parent"], parent);
+        assert_eq!(citation["comparison"]["child"], child);
+        assert_eq!(citation["evidence"]["revision"], child);
+        let location = &citation["evidence"]["location"];
+        assert_eq!(location["path"], format!("src/{path}"));
+        let first = location["startLine"]
+            .as_u64()
+            .ok_or("citation start line")?;
+        let last = location["endLine"].as_u64().ok_or("citation end line")?;
+        let quote = citation["quote"].as_str().ok_or("citation quote")?;
+        assert_eq!(last - first + 1, quote.lines().count() as u64);
+        assert_eq!(
+            location["endByte"].as_u64().ok_or("citation end byte")?
+                - location["startByte"]
+                    .as_u64()
+                    .ok_or("citation start byte")?,
+            quote.len() as u64
+        );
+        let line_fragment = if first == last {
+            format!("L{first}")
+        } else {
+            format!("L{first}-L{last}")
+        };
+        assert_eq!(
+            citation["lineUrl"],
+            format!("https://github.com/fixture/alpha/blob/{child}/src/{path}#{line_fragment}")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn history_context_reopens_unchanged_lines_for_selected_and_ordinary_questions()
 -> Result<(), TestError> {
     let (_temp, _fixture, origin, model, mut service) = history_fixture("--github-fixture", false)?;
@@ -1274,6 +1407,49 @@ fn homogeneous_code_prefers_measured_rank_prefix_before_compacting() -> Result<(
     service.stop()
 }
 
+#[test]
+fn inspection_captures_the_findings_review_inside_repair() -> Result<(), TestError> {
+    let (_temp, _provider, origin, _model, mut service) =
+        history_fixture("--github-fixture", false)?;
+    fs::write(origin.join("packing-order"), [])?;
+    let mut config = configured(2, false);
+    config["features"]["currentCode"] = json!(true);
+    config["features"]["history"] = json!(false);
+    assert_eq!(service.call("PUT", REPOSITORIES, Some(config))?.0, 200);
+    assert_eq!(
+        service
+            .request(&format!("{REPOSITORIES}/41/refresh"), Some(Value::Null))?
+            .0,
+        200
+    );
+    let ((status, answer), trace) = service.answer_with_trace(&json!({
+        "query": "Pack unpressured violet src/packing-top.rs src/packing-detail.rs src/packing-tail.rs src/packing-extra.rs. Inspect finding review",
+        "repositoryId": 41, "branch": "main", "inspectPipeline": true, "reviewEvidence": true,
+    }))?;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["outcome"], "answered", "{answer}");
+    let proof = &answer["evidenceReview"]["pipeline"]["proof"];
+    assert_eq!(proof["initial"]["draft"]["answer"], "");
+    assert_eq!(proof["initial"]["outcome"], "rejected");
+    let rejected = &proof["initial"]["findingReview"];
+    assert_eq!(rejected["candidate"]["answer"], "The value is red.");
+    assert_eq!(rejected["facts"][0]["status"], "unproven");
+    assert_eq!(proof["repair"]["findingReview"]["facts"][0]["evidence"], 1);
+    assert_eq!(rejected["supported"], false);
+    assert_eq!(rejected["complete"], false);
+    assert_eq!(proof["repair"]["findingReview"]["supported"], true);
+    assert_eq!(proof["repair"]["findingReview"]["complete"], true);
+    assert_eq!(
+        proof["repair"]["findingReview"]["candidate"]["answer"],
+        answer["text"]
+    );
+    assert_eq!(proof["repair"]["outcome"], "verified");
+    assert_eq!(proof["publication"], "published");
+    assert!(!trace.to_string().contains("crème brûlée"));
+    assert!(!trace.to_string().contains("The value is red."));
+    service.stop()
+}
+
 fn check_packed_citation(answer: &Value, shape: &str, quote: &str) -> Result<(), TestError> {
     assert_eq!(answer["text"], quote);
     let citation = &answer["citations"][0];
@@ -1288,24 +1464,19 @@ fn check_packed_citation(answer: &Value, shape: &str, quote: &str) -> Result<(),
     let text = answer["modelContext"]["sources"][1]["parts"][0]["text"]
         .as_str()
         .ok_or("captured code passage")?;
-    let literal = if shape == "fallback" {
-        quote.to_owned()
-    } else {
-        format!("\n{quote}")
-    };
-    assert_eq!(citation["quote"], literal);
-    let offset = if shape == "fallback" {
-        0
-    } else {
-        "// violet café glyph.\n".len()
-    };
-    assert_eq!(
-        &text.as_bytes()[offset..offset + literal.len()],
-        literal.as_bytes()
-    );
+    let lines = text
+        .lines()
+        .map(|line| line.split_once(": ").map(|(_, content)| content))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("expected numbered source lines")?;
+    let number = if shape == "fallback" { 1 } else { 3 };
+    assert_eq!(lines[number - 1], quote);
+    assert_eq!(citation["quote"], quote);
     assert_eq!(location["startByte"], 0);
-    assert_eq!(location["endByte"], text.len());
-    let line = if shape == "fallback" { "#L1" } else { "#L2-L3" };
+    let size =
+        lines.iter().map(|line| line.len() + 1).sum::<usize>() - usize::from(!text.ends_with('\n'));
+    assert_eq!(location["endByte"], size);
+    let line = format!("#L{number}");
     assert_eq!(
         citation["lineUrl"],
         format!(
@@ -1551,4 +1722,62 @@ fn assert_dock_file_citation(query: &str, citation: &Value) -> Result<(), TestEr
         "{citation}"
     );
     Ok(())
+}
+
+#[test]
+fn resuming_history_preserves_scope_and_never_swaps_an_unavailable_attempt() -> Result<(), TestError>
+{
+    let (_temp, _fixture, origin, _model, mut service) =
+        history_fixture("--github-fixture", false)?;
+    let resume = |scope: Value| service.request("/v1/answer-history/resume", Some(scope));
+    assert_eq!(
+        resume(json!({}))?,
+        (200, json!({"available":true,"alternatives":[]}))
+    );
+    for invalid in [
+        json!({"repositoryId":41}),
+        json!({"branch":"main"}),
+        json!({"repositoryId":41,"branch":"invalid branch"}),
+        json!({"repositoryId":41,"branch":"main","actionsRunId":31}),
+        json!({"repositoryId":41,"branch":"main","actionsRunAttempt":1}),
+        json!({"repositoryId":41,"branch":"main","historyCommit":"main"}),
+        json!({"repositoryId":41,"branch":"main","historyCommit":"b".repeat(40),"actionsRunId":31,"actionsRunAttempt":2}),
+    ] {
+        assert_eq!(resume(invalid.clone())?.0, 400, "{invalid}");
+    }
+    for flag in ["actions-fixture", "actions-latest", "actions-completed"] {
+        fs::write(origin.join(flag), [])?;
+    }
+    let mut alpha = configured(2, true);
+    alpha["features"]["currentCode"] = json!(true);
+    assert_eq!(service.call("PUT", REPOSITORIES, Some(alpha))?.0, 200);
+    assert_eq!(service.request(ACTIONS, Some(Value::Null))?.0, 200);
+    let repo = json!({"id":41,"name":"fixture/alpha","branch":"main"});
+    let before = fs::read(origin.join("hits.log"))?;
+    for scope in [
+        json!({"repositoryId":41,"branch":"main"}),
+        json!({"repositoryId":41,"branch":"main","actionsRunId":31,"actionsRunAttempt":2}),
+    ] {
+        let result = resume(scope)?;
+        assert_eq!(
+            result,
+            (
+                200,
+                json!({"available":true,"alternatives":[],"repository":repo})
+            )
+        );
+    }
+    for scope in [
+        json!({"repositoryId":42,"branch":"main"}),
+        json!({"repositoryId":41,"branch":"other"}),
+        json!({"repositoryId":41,"branch":"main","historyCommit":"f".repeat(40)}),
+        json!({"repositoryId":41,"branch":"main","actionsRunId":31,"actionsRunAttempt":3}),
+    ] {
+        let (status, resolved) = resume(scope)?;
+        assert_eq!(status, 200);
+        assert_eq!(resolved["available"], false);
+        assert_eq!(resolved["alternatives"], json!([repo]));
+    }
+    assert_eq!(before, fs::read(origin.join("hits.log"))?);
+    service.stop()
 }

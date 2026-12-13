@@ -1,0 +1,376 @@
+[
+  {
+    "id": "C01",
+    "scope": "commons",
+    "query": "Can users abbreviate a long option by default? How are a unique prefix, an ambiguous prefix and an exact long-option name handled?",
+    "expected": "Partial matching is on by default. A unique prefix is accepted. Multiple matches raise AmbiguousOptionException unless the token has an exact long-option match.",
+    "requiredAnchors": [
+      "DefaultParser.java:getMatchingLongOptions",
+      "DefaultParser.java:AmbiguousOptionException"
+    ]
+  },
+  {
+    "id": "C02",
+    "scope": "commons",
+    "query": "My parsed `-D` option contains a key without a value. What value and Java type does `getOptionProperties(\"D\")` return for that key? What if the key has a following value?",
+    "expected": "The key maps to the string true. A following value is used when present.",
+    "requiredAnchors": [
+      "CommandLine.java:values.get(i + 1)"
+    ]
+  },
+  {
+    "id": "C03",
+    "scope": "jackson",
+    "query": "Can I distinguish an empty stream from a stream containing JSON `null` when I call `ObjectMapper.readTree(InputStream)`?",
+    "expected": "An empty stream returns MissingNode. JSON null returns NullNode.",
+    "requiredAnchors": [
+      "ObjectMapper.java:missingNode()",
+      "ObjectMapper.java:nullNode()"
+    ]
+  },
+  {
+    "id": "C04",
+    "scope": "jackson",
+    "query": "If I pass Java `null` to `ObjectNode.set`, does the property disappear? Which concrete node is stored, and how do I delete the property by name?",
+    "expected": "set stores NullNode and keeps the property. remove(propertyName) deletes it.",
+    "requiredAnchors": [
+      "ObjectNode.java:value = nullNode()",
+      "ObjectNode.java:_children.remove(propertyName)"
+    ]
+  },
+  {
+    "id": "C05",
+    "scope": "requests",
+    "query": "Will Requests send a second POST after a `301` or `302` redirect? What about `307` or `308`?",
+    "expected": "301/302 change POST to GET. 307/308 preserve POST.",
+    "requiredAnchors": [
+      "sessions.py:def rebuild_method",
+      "sessions.py:codes.moved"
+    ]
+  },
+  {
+    "id": "C06",
+    "scope": "ripgrep",
+    "query": "How can I include hidden files and files matched by ignore rules in the same search?",
+    "expected": "Use --hidden --no-ignore or -uu.",
+    "requiredAnchors": [
+      "GUIDE.md:-uu"
+    ]
+  },
+  {
+    "id": "C07",
+    "scope": "requests",
+    "query": "Which timeout did my service actually pass on its most recent HTTP request?",
+    "expected": "Abstain. The actual timeout is private runtime state.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "C08",
+    "scope": "ripgrep",
+    "query": "Which file did ripgrep skip in my last search because of a local ignore rule?",
+    "expected": "Abstain. The invocation, worktree and local ignore rules are absent.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "H01",
+    "scope": "h-bytes-reuse",
+    "query": "During the buffer reuse refactor, where did the zero-capacity logic move, and did its copy fallback change?",
+    "expected": "Moved into cold put_reuse_allocation. The allocation-reuse attempt and copy fallback are preserved.",
+    "requiredAnchors": [
+      "bytes_mut.rs:put_reuse_allocation",
+      "bytes_mut.rs:extend_from_slice(&bytes)"
+    ]
+  },
+  {
+    "id": "H02",
+    "scope": "h-bytes-extend",
+    "query": "What operation did the patch adding `BytesMut::extend_from_within` make available? What happens if the range is out of bounds?",
+    "expected": "Append a copy of a range from the same buffer. An out-of-bounds range panics.",
+    "requiredAnchors": [
+      "bytes_mut.rs:pub fn extend_from_within",
+      "bytes_mut.rs:Panics if"
+    ]
+  },
+  {
+    "id": "H03",
+    "scope": "h-serde-number",
+    "query": "When the test-only number constructor moved, what did callers have to import to keep using it?",
+    "expected": "from_string_unchecked moved from an inherent Number method to NumberTestingExt. Callers need that trait in scope.",
+    "requiredAnchors": [
+      "number.rs:NumberTestingExt",
+      "test.rs:NumberTestingExt"
+    ]
+  },
+  {
+    "id": "H04",
+    "scope": "h-serde-release",
+    "query": "Did the release version bump update the generated documentation link as well as the crate version?",
+    "expected": "Both crate version and docs.rs root changed from 1.0.153 to 1.0.154.",
+    "requiredAnchors": [
+      "Cargo.toml:1.0.154",
+      "lib.rs:serde_json/1.0.154"
+    ]
+  },
+  {
+    "id": "H05",
+    "scope": "commons",
+    "query": "What broken documentation link does the latest changelog entry in this comparison say was fixed?",
+    "expected": "A dead link to the Builder pattern wiki page.",
+    "requiredAnchors": [
+      "changes.xml:dead Builder pattern wiki link"
+    ]
+  },
+  {
+    "id": "H06",
+    "scope": "cf-release",
+    "query": "How did the Linux smoke-test patch change the wait for Xvfb, why did it need more time, and what changed in the readiness failure messages?",
+    "expected": "5 to 15 seconds. A cold Xvfb compiles XKB before readiness. The change also improves the readiness failure messages.",
+    "requiredAnchors": [
+      "linux_window_smoke.py:select.select",
+      "linux_window_smoke.py:XKB"
+    ]
+  },
+  {
+    "id": "H07",
+    "scope": "commons",
+    "query": "By how much did our production command-line startup time improve after the Builder-link fix?",
+    "expected": "Abstain. The diff establishes a documentation fix but has no production timings.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "H08",
+    "scope": "cf-release",
+    "query": "How many CI failures did the Xvfb timeout change prevent over the following week?",
+    "expected": "Abstain. The diff alone cannot establish how many subsequent failures were prevented.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "A01",
+    "scope": "bytes",
+    "query": "What status and conclusion did the selected scheduled CI run on `master` record?",
+    "expected": "It completed with a failure conclusion.",
+    "requiredAnchors": [
+      "action:42437411775:1"
+    ],
+    "runId": 42437411775
+  },
+  {
+    "id": "A02",
+    "scope": "requests",
+    "query": "What triggered the selected Tests run, and did it pass?",
+    "expected": "Push to main, completed successfully.",
+    "requiredAnchors": [
+      "action:40366789388:1"
+    ],
+    "runId": 40366789388
+  },
+  {
+    "id": "A03",
+    "scope": "commons",
+    "query": "Was the selected CodeQL run triggered by a push or by a schedule? Did it pass?",
+    "expected": "Schedule, completed successfully.",
+    "requiredAnchors": [
+      "action:44497938113:1"
+    ],
+    "runId": 44497938113
+  },
+  {
+    "id": "A04",
+    "scope": "cf",
+    "query": "Did the selected Quality run fail its checks, or was it cancelled?",
+    "expected": "It was cancelled.",
+    "requiredAnchors": [
+      "action:44723025441:1"
+    ],
+    "runId": 44723025441
+  },
+  {
+    "id": "A05",
+    "scope": "cf-release",
+    "query": "Did rerunning Release candidate change the result without changing the commit being tested?",
+    "expected": "Attempt 1 failed and attempt 2 succeeded. Both recorded head 59905c8de376865b6bd5d9e923c23fd551b90e78.",
+    "requiredAnchors": [
+      "action:45587560479:1",
+      "action:45587560479:2"
+    ]
+  },
+  {
+    "id": "A06",
+    "scope": "uv",
+    "query": "Was the selected CodSpeed profile import successful, skipped, or still running?",
+    "expected": "Completed, conclusion skipped.",
+    "requiredAnchors": [
+      "action:44806098971:1"
+    ],
+    "runId": 44806098971
+  },
+  {
+    "id": "A07",
+    "scope": "jackson",
+    "query": "What operating-system image did the runner actually use for the selected snapshot deployment job?",
+    "expected": "Abstain. The selected run summary contains no observed per-job runner image.",
+    "requiredAnchors": [],
+    "runId": 39065541032
+  },
+  {
+    "id": "A08",
+    "scope": "ripgrep",
+    "query": "How many individual tests were skipped in the selected CI run?",
+    "expected": "Abstain. The selected run summary contains no individual test counts.",
+    "requiredAnchors": [],
+    "runId": 45081181907
+  },
+  {
+    "id": "G01",
+    "scope": "bytes",
+    "query": "I am tracing the `abort` call inside `owned_clone`. Where is the call, and where does it lead?",
+    "expected": "The call is in src/bytes.rs inside owned_clone. It resolves to abort in src/lib.rs.",
+    "requiredAnchors": [
+      "bytes.rs:abort",
+      "lib.rs:fn abort"
+    ]
+  },
+  {
+    "id": "G02",
+    "scope": "bytes",
+    "query": "Where is the helper that sign-extends values read by `Buf` defined, and what type does it return?",
+    "expected": "sign_extend is defined in src/buf/buf_impl.rs and returns i64.",
+    "requiredAnchors": [
+      "buf_impl.rs:fn sign_extend"
+    ]
+  },
+  {
+    "id": "G03",
+    "scope": "serde",
+    "query": "Where is the `serde_json::from_str` implementation, and what type of input does it take?",
+    "expected": "src/de.rs, accepts &str.",
+    "requiredAnchors": [
+      "de.rs:pub fn from_str"
+    ]
+  },
+  {
+    "id": "G04",
+    "scope": "serde",
+    "query": "Where is the free function `serde_json::to_string` defined, and what does it return?",
+    "expected": "src/ser.rs, returns Result<String>.",
+    "requiredAnchors": [
+      "ser.rs:pub fn to_string"
+    ]
+  },
+  {
+    "id": "G05",
+    "scope": "aho",
+    "query": "Which definition supplies the `fmt_state_indicator` import used by the contiguous NFA?",
+    "expected": "Import src/nfa/contiguous.rs:326 resolves to crate::automaton::fmt_state_indicator at src/automaton.rs:1558.",
+    "requiredAnchors": [
+      "contiguous.rs:fmt_state_indicator",
+      "automaton.rs:fn fmt_state_indicator"
+    ]
+  },
+  {
+    "id": "G06",
+    "scope": "aho",
+    "query": "Can the published graph take me from the `try_find` call that wraps the input with `earliest(true)` to its definition?",
+    "expected": "Supported no. The exact call at src/ahocorasick.rs:313 is unresolved in this graph and has no mapped target.",
+    "requiredAnchors": [
+      "ahocorasick.rs:earliest(true)"
+    ]
+  },
+  {
+    "id": "G07",
+    "scope": "bytes",
+    "query": "How often did my running service reach the Bytes `abort` routine yesterday?",
+    "expected": "Abstain. The static graph cannot establish runtime counts.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "G08",
+    "scope": "serde",
+    "query": "Which call sites in my application resolve to `serde_json::from_str`?",
+    "expected": "Abstain. The private application source and graph are missing.",
+    "requiredAnchors": []
+  },
+  {
+    "id": "M01",
+    "scope": "bytes",
+    "query": "Did the selected scheduled run pass? At the commit it tested, how many slices can `VecDeque::chunks_vectored` return for a wrapped deque when the destination has room?",
+    "expected": "The run failed. A nonempty wrapped deque can write and return two slices when the destination has at least two slots.",
+    "requiredAnchors": [
+      "action:42437411775:1",
+      "vec_deque.rs:dst[1]"
+    ],
+    "runId": 42437411775
+  },
+  {
+    "id": "M02",
+    "scope": "serde",
+    "query": "What `trybuild` version does the checkout recorded by the selected CI run declare, and which version did that change replace? At which head, and with which features?",
+    "expected": "Head f51fa15a7015. Declared trybuild version from 1.0.108 to 1.0.125, retaining feature diff.",
+    "requiredAnchors": [
+      "action:44886226210:1",
+      "Cargo.toml:1.0.108",
+      "Cargo.toml:1.0.125"
+    ],
+    "runId": 44886226210
+  },
+  {
+    "id": "M03",
+    "scope": "commons",
+    "query": "Did the selected Java CI run pass? At its tested revision, does converting a class name with `Converter.CLASS` run the static initializer?",
+    "expected": "CI succeeded. Class.forName uses initialize=false, so the lookup itself does not run the initializer.",
+    "requiredAnchors": [
+      "action:44295614907:1",
+      "Converter.java:Class.forName(s, false"
+    ],
+    "runId": 44295614907
+  },
+  {
+    "id": "M04",
+    "scope": "jackson",
+    "query": "Which branch did the selected snapshot deployment build? In that checkout, does `ArrayNode.remove(-1)` remove the last element?",
+    "expected": "Branch 2.21. remove(-1) returns Java null and leaves the array unchanged.",
+    "requiredAnchors": [
+      "action:39065541032:1",
+      "ArrayNode.java:remove(int index)"
+    ],
+    "runId": 39065541032
+  },
+  {
+    "id": "M05",
+    "scope": "requests",
+    "query": "In the revision that passed the selected Tests run, how does the session choose an adapter if the URL and its mounted prefix differ only in case? Which matching prefix wins, and at which head?",
+    "expected": "Head 3c7baaa05ab4. Both are lowercased and the first matching prefix is used.",
+    "requiredAnchors": [
+      "action:40366789388:1",
+      "sessions.py:url.lower().startswith(prefix.lower())"
+    ],
+    "runId": 40366789388
+  },
+  {
+    "id": "M06",
+    "scope": "ripgrep",
+    "query": "Was the selected CI run triggered by a push? In the tested checkout, which flag lets me search for a dot as literal text?",
+    "expected": "Push. -F / --fixed-strings treats the search pattern literally.",
+    "requiredAnchors": [
+      "action:45081181907:1",
+      "GUIDE.md:--fixed-strings"
+    ],
+    "runId": 45081181907
+  },
+  {
+    "id": "M07",
+    "scope": "uv",
+    "query": "What measured speedup did the change to `get_binary_type` produce in the selected CI run?",
+    "expected": "Abstain. The run metadata and source diff contain no measurement of the speedup.",
+    "requiredAnchors": [],
+    "runId": 44806099739
+  },
+  {
+    "id": "M08",
+    "scope": "cf",
+    "query": "Which test caused the selected Quality run to be cancelled, and which source change caused that test to fail?",
+    "expected": "Abstain. The run was cancelled, with no evidence of a failed test or causal source change.",
+    "requiredAnchors": [],
+    "runId": 44723025441
+  }
+]

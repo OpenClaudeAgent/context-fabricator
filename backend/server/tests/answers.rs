@@ -24,6 +24,9 @@ type TestError = Box<dyn Error + Send + Sync>;
 #[path = "answers/answer_history.rs"]
 mod answer_history;
 #[cfg(debug_assertions)]
+#[path = "answers/benchmark.rs"]
+mod benchmark;
+#[cfg(debug_assertions)]
 #[path = "answers/formulation.rs"]
 mod formulation;
 #[cfg(debug_assertions)]
@@ -490,7 +493,71 @@ fn abstention_review_explains_empty_retrieval_and_rejected_citations_without_ret
     );
     assert!(!trace.to_string().contains(question));
     assert!(!trace.to_string().contains("src/outbound.rs"));
-    assert!(service.answer(question)?.1.get("evidenceReview").is_none());
+    let ordinary = service.answer(question)?.1;
+    assert!(ordinary.get("evidenceReview").is_none());
+    assert!(ordinary.get("inspectionFailure").is_none());
+    service.stop()?;
+    Ok(())
+}
+
+#[test]
+fn repairs_rejected_citations_and_reports_truncated_completion() -> Result<(), TestError> {
+    let work = tempfile::tempdir()?;
+    let directory = work.path().join("data");
+    seed(&directory, &FIXTURE[..1])?;
+    stage_worker_fixture(&directory)?;
+    let executable = Path::new(env!("CARGO_BIN_EXE_ctxfab-server"));
+    let mut service = Service::start(executable, &directory)?;
+
+    let ((status, repaired), trace) = service.answer_with_trace(&json!({
+        "query": "Repair the cooldown citation", "inspectPipeline": true
+    }))?;
+    assert_eq!(status, 200);
+    assert_eq!(repaired["outcome"], "answered");
+    assert_eq!(
+        repaired["citations"][0]["quote"],
+        "The current outbound retry cooldown is exactly 47 seconds."
+    );
+    let proof = &repaired["evidenceReview"]["pipeline"]["proof"];
+    assert_eq!(proof["initial"]["outcome"], "rejected");
+    assert_eq!(
+        proof["initial"]["draft"]["citations"][0]["quote"],
+        "The verified cooldown is 47 seconds."
+    );
+    assert_eq!(proof["repair"]["outcome"], "verified");
+    assert_eq!(
+        proof["repair"]["draft"]["citations"][0]["quote"],
+        repaired["citations"][0]["quote"]
+    );
+    assert_eq!(proof["publication"], "published");
+    assert_eq!(
+        repaired["evidenceReview"]["pipeline"]["draft"],
+        proof["repair"]["draft"]
+    );
+    assert!(
+        !trace
+            .to_string()
+            .contains("The verified cooldown is 47 seconds.")
+    );
+    let validation: Vec<_> = span_events(&trace, "answer_validation")
+        .map(|(_, event)| event)
+        .collect();
+    assert!(validation.contains(&"Citations could not be verified"));
+    assert!(validation.contains(&"Citations verified"));
+
+    let ((status, stopped), _) = service.answer_with_trace(&json!({
+        "query": "Truncate the cooldown answer", "inspectPipeline": true
+    }))?;
+    assert_eq!(status, 200);
+    assert_eq!(stopped["outcome"], "insufficientEvidence");
+    assert_eq!(stopped["evidenceReview"]["reason"], "invalidModelOutput");
+    assert_eq!(
+        stopped["evidenceReview"]["pipeline"]["proof"],
+        json!({
+            "initial": {"outcome": "invalidOutput"}, "publication": "withheld"
+        })
+    );
+    assert_eq!(stopped["citations"], json!([]));
     service.stop()?;
     Ok(())
 }
@@ -528,7 +595,24 @@ fn pipeline_capture_preserves_the_inputs_and_draft_of_a_rejected_answer() -> Res
             .as_str()
             .is_some_and(|text| text.contains("47 seconds"))
     );
+    let failure = &result["inspectionFailure"];
+    assert_eq!(failure["stage"], "verification");
+    assert_eq!(failure["proposedCitations"][0]["passage"], 1);
+    assert_eq!(
+        failure["proposedCitations"][0]["reference"],
+        "src/outbound.rs"
+    );
+    assert!(
+        failure["proposedCitations"][0]["excerpt"]
+            .as_str()
+            .is_some_and(|text| text.contains("47 seconds"))
+    );
     let capture = &result["evidenceReview"]["pipeline"];
+    let proof = &capture["proof"];
+    assert_eq!(proof["initial"]["outcome"], "rejected");
+    assert_eq!(proof["repair"]["outcome"], "rejected");
+    assert_eq!(proof["publication"], "withheld");
+    assert_eq!(capture["draft"], proof["initial"]["draft"]);
     assert_ne!(
         capture["draft"]["citations"]
             .as_array()
@@ -558,6 +642,25 @@ fn pipeline_capture_preserves_the_inputs_and_draft_of_a_rejected_answer() -> Res
     let normal = service.answer(question)?.1;
     assert!(normal["evidenceReview"].get("pipeline").is_none());
     assert!(normal.get("modelContext").is_none());
+    assert!(normal.get("inspectionFailure").is_none());
+    let (_, numbered) = service.call(
+        "POST",
+        "/v1/benchmarks/answers",
+        Some(json!({
+            "query": question, "documents": [
+                {"path":"docs/cooldown.md", "text":"The retry cooldown is 47 seconds."}
+            ]
+        })),
+    )?;
+    assert_eq!(numbered["outcome"], "insufficientEvidence");
+    let proposed = &numbered["inspectionFailure"]["proposedCitations"][0];
+    assert_eq!(proposed["startLine"], 0);
+    assert_eq!(proposed["endLine"], 0);
+    assert_eq!(proposed["reference"], "docs/cooldown.md");
+    assert_eq!(
+        numbered["evidenceReview"]["pipeline"]["proof"]["initial"]["proposedLineCitations"][0],
+        json!({"passage": 1, "startLine": 0, "endLine": 0})
+    );
     service.stop()?;
     Ok(())
 }
@@ -1362,6 +1465,9 @@ fn request_cancellation_and_hot_switch_are_scoped_and_atomic() -> Result<(), Tes
                 .with_extension("in-flight")
                 .is_file()
         })?;
+        let progress = |id: &str| service.request(&format!("/v1/answers/{id}"), None);
+        assert_eq!(progress(REQUEST)?, (200, json!({"phase": "generating"})));
+        assert_eq!(progress(UNRELATED)?.0, 404);
         assert_eq!(cancel(&service, UNRELATED)?.1["code"], "answer_not_active");
         assert_eq!(
             select(&service, ALTERNATE_PROFILE)?.1["code"],
@@ -1387,22 +1493,10 @@ fn request_cancellation_and_hot_switch_are_scoped_and_atomic() -> Result<(), Tes
         assert_eq!(root["modelProfile"], GENERATION_PROFILE);
         assert_eq!(root["spanOutcome"], "cancelled");
         assert_eq!(cancel(&service, REQUEST)?.1["code"], "answer_not_active");
+        assert_eq!(progress(REQUEST)?.0, 404);
         Ok(())
     })?;
-    assert_span_event(
-        &service,
-        "answer_generation",
-        "error",
-        "inference.generate",
-        "Generation cancelled",
-    )?;
-    assert_span_event(
-        &service,
-        "answer_validation",
-        "ok",
-        "answer.verify_citations",
-        "Citations verified",
-    )?;
+    assert_cancellation_telemetry(&service)?;
     accepted(&service.answer(QUESTION)?, 0, "47 seconds");
     File::create(&alternate)?;
     assert_eq!(
@@ -1420,6 +1514,24 @@ fn request_cancellation_and_hot_switch_are_scoped_and_atomic() -> Result<(), Tes
     );
     assert_eq!(service.answer(QUESTION)?.1["model"], GENERATION_PROFILE);
     service.stop()?;
+    Ok(())
+}
+
+fn assert_cancellation_telemetry(service: &Service) -> Result<(), TestError> {
+    assert_span_event(
+        service,
+        "answer_generation",
+        "error",
+        "inference.generate",
+        "Generation cancelled",
+    )?;
+    assert_span_event(
+        service,
+        "answer_validation",
+        "ok",
+        "answer.verify_citations",
+        "Citations verified",
+    )?;
     Ok(())
 }
 

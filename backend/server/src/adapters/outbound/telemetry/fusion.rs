@@ -6,7 +6,8 @@ use crate::application::{
 };
 
 const KEY: &str = "ctxfab.retrieval.fusion_ranking";
-const MAX_BYTES: usize = 8192;
+// Both channels can contribute a full, disjoint list of rank records.
+const MAX_BYTES: usize = 2 * MAX_RESULTS * 160;
 const PASSAGE_CANDIDATES: &str = "ctxfab.retrieval.passage_candidates";
 const HISTORY_PAIRS: &str = "ctxfab.retrieval.history_pairs";
 const WORKFLOW_ATTEMPTS: &str = "ctxfab.retrieval.workflow_attempts";
@@ -60,4 +61,35 @@ pub(super) fn read_counts(attributes: &[KeyValue]) -> Option<RetrievalCounts> {
         workflow_attempts: count(WORKFLOW_ATTEMPTS),
         proposed_sources: count(PROPOSED_SOURCES)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::telemetry::FusionCandidate;
+
+    #[test]
+    fn disjoint_full_channels_survive_trace_serialization() -> Result<(), &'static str> {
+        let ranking = FusionRanking {
+            rank_offset: 60,
+            dense_weight: 1.25,
+            lexical_candidates: 50,
+            dense_candidates: 50,
+            candidates: (1_u16..=100)
+                .map(|rank| FusionCandidate {
+                    lexical_rank: (rank <= 50).then_some(rank),
+                    dense_rank: rank.checked_sub(50).filter(|&n| n > 0),
+                    score: 1.0 / f64::from(rank + 60),
+                    score_rank: rank,
+                    final_rank: (rank <= 50).then_some(rank),
+                    lexical_promoted: false,
+                })
+                .collect(),
+        };
+        let encoded = attribute(&ranking).ok_or("full trace dropped")?;
+        let decoded = read(&[encoded]).ok_or("full trace rejected")?;
+        assert_eq!(decoded.candidates.len(), 100);
+        assert_eq!(decoded.candidates[99].dense_rank, Some(50));
+        Ok(())
+    }
 }

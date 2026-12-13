@@ -174,7 +174,9 @@ public struct Dashboard {
     case traceInspector(TraceInspector.Action)
     case destinationChanged(Destination)
     case observeBackend
+    case resumeOverview
     case observeOverview
+    case observeDiagnosticTraffic
     case overviewStatusLoaded(Components.Schemas.Status)
     case refresh
     case restart
@@ -240,11 +242,22 @@ public struct Dashboard {
           destination == .overview ? .none : .cancel(id: Cancellation.overview),
           diagnosticLogVisibilityChanged(from: wasShowingLogs, to: state.showsReadyLogs),
           usageVisibilityChanged(from: wasShowingUsage, to: state.showsReadyUsage))
+      case .resumeOverview:
+        guard state.connection == .ready, state.answers.currentReadiness != nil else {
+          return .none
+        }
+        return .send(.destinationChanged(.answers))
       case .observeOverview:
         guard state.destination == .overview, state.connection == .ready else { return .none }
-        return observeOverview()
+        return observeWorkspaceStatus()
+      case .observeDiagnosticTraffic:
+        guard state.destination == .diagnostics, state.diagnosticTab == .metrics,
+          state.connection == .ready
+        else { return .none }
+        return observeWorkspaceStatus()
       case .overviewStatusLoaded(let status):
-        if state.destination == .overview, state.connection == .ready {
+        let showsTraffic = state.destination == .diagnostics && state.diagnosticTab == .metrics
+        if state.connection == .ready, state.destination == .overview || showsTraffic {
           state.snapshot?.status = status
         }
         return .none
@@ -359,7 +372,7 @@ public struct Dashboard {
     }
   }
 
-  private func observeOverview() -> EffectOf<Self> {
+  private func observeWorkspaceStatus() -> EffectOf<Self> {
     let pollingClock = clock
     return .run { [readStatus = client.readStatus] send in
       while !Task.isCancelled {

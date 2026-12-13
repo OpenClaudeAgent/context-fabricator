@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import DesktopFeature
 import Foundation
+import LocalAPI
 import SwiftUI
 
 struct DashboardView: View {
@@ -22,11 +23,11 @@ struct DashboardView: View {
 
   let store: StoreOf<Dashboard>
   let inferenceDirectory: URL
-  let supervisor: BackendSupervisor
   @Binding var appLanguage: AppLanguage
   @State private var presentedSheet: PresentedSheet?
+  @State private var githubRecovery: Components.Schemas.AnswerReadiness?
   @State private var openDownloadLibrary = false
-  @State private var pipelineSources = AnswerPipelineSources()
+  let pipeline: StoreOf<PipelineInspectorFeature>
 
   var body: some View {
     NavigationSplitView {
@@ -51,7 +52,7 @@ struct DashboardView: View {
       screen
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 440, maxHeight: .infinity)
         .toolbar {
-          if store.destination == .overview || store.destination == .diagnostics {
+          if store.destination == .diagnostics {
             ToolbarItem(placement: .primaryAction) {
               refreshButton
             }
@@ -100,13 +101,18 @@ struct DashboardView: View {
         connection: store.connection, restart: { store.send(.restart) },
         showModelLibrary: showModelLibrary, showSetup: { presentedSheet = .answerSetup },
         showPipeline: { presentedSheet = .answerPipeline },
+        resumeGitHub: { readiness in
+          githubRecovery = readiness
+          store.send(.github(.manage))
+          store.send(.destinationChanged(.connectors))
+        },
         showHistorySettings: { store.send(.destinationChanged(.settings)) },
         showTrace: { showTrace($0, spanID: nil) })
     case .connectors:
       GitHubView(
         store: store.scope(state: \.github, action: \.github),
         traceInspector: store.scope(state: \.traceInspector, action: \.traceInspector),
-        answers: store.scope(state: \.answers, action: \.answers))
+        answers: store.scope(state: \.answers, action: \.answers), recovery: $githubRecovery)
     case .diagnostics:
       DiagnosticsView(store: store, showTrace: { showTrace($0, spanID: $1) })
     case .settings:
@@ -121,6 +127,7 @@ struct DashboardView: View {
     case .modelLibrary:
       ModelLibraryView(
         store: store.scope(state: \.modelLibrary, action: \.modelLibrary),
+        answers: store.scope(state: \.answers, action: \.answers),
         inferenceDirectory: inferenceDirectory,
         connection: store.connection,
         restartBlocked: store.answers.answerBusy || store.answers.modelSwitching
@@ -128,13 +135,14 @@ struct DashboardView: View {
       .onDisappear {
         if store.connection == .ready {
           store.send(.answers(.loadModels))
+          store.send(.answers(.readReadiness))
           if store.destination == .settings { store.send(.settingsForm(.loadEmbeddingModels)) }
         }
       }
     case .answerPipeline:
       AnswerPipelineView(
-        supervisor: supervisor, initialQuestion: store.answers.question,
-        initialRepository: store.answers.selectedCodeRepository, sources: pipelineSources)
+        store: pipeline, initialQuestion: store.answers.question,
+        initialRepository: store.answers.selectedCodeRepository)
     case .answerSetup:
       DirectInferenceSetupView(
         store: store.scope(state: \.modelLibrary, action: \.modelLibrary)
@@ -145,6 +153,7 @@ struct DashboardView: View {
       .onDisappear {
         if store.connection == .ready {
           store.send(.answers(.loadModels))
+          store.send(.answers(.readReadiness))
           if store.destination == .settings { store.send(.settingsForm(.loadEmbeddingModels)) }
         }
       }

@@ -1,4 +1,5 @@
 pub mod artifact_storage;
+pub(in crate::adapters) mod benchmark_files;
 pub mod github;
 pub mod http;
 pub mod hugging_face;

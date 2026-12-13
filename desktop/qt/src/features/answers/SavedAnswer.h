@@ -38,23 +38,37 @@ class SavedAnswer {
     Q_PROPERTY(QString question READ question CONSTANT FINAL)
     Q_PROPERTY(QString traceId READ traceId CONSTANT FINAL)
     Q_PROPERTY(QString completedAt READ completedAt CONSTANT FINAL)
+    Q_PROPERTY(QString repositoryId READ repositoryId CONSTANT FINAL)
+    Q_PROPERTY(QString repositoryName READ repositoryName CONSTANT FINAL)
+    Q_PROPERTY(QString branch READ branch CONSTANT FINAL)
+    Q_PROPERTY(QString feedback READ feedback CONSTANT FINAL)
     Q_PROPERTY(QStringList scope READ scope CONSTANT FINAL)
     Q_PROPERTY(ctxfab::AnswerResult result READ result CONSTANT FINAL)
 
   public:
     SavedAnswer() = default;
     explicit SavedAnswer(const openapi::AnswerHistoryEntry &entry) : entry_(entry) {}
+    SavedAnswer(const QString &question, const QString &trace,
+                const openapi::AnswerHistoryScope &scope, const QString &repositoryName,
+                const AnswerResult &result, const QString &feedback);
 
-    [[nodiscard]] bool present() const { return entry_.is_id_Set(); }
+    [[nodiscard]] bool present() const { return entry_.is_question_Set(); }
     [[nodiscard]] QString question() const { return entry_.getQuestion(); }
     [[nodiscard]] QString traceId() const { return entry_.getTraceId(); }
     [[nodiscard]] QString completedAt() const;
+    [[nodiscard]] QString repositoryId() const;
+    [[nodiscard]] QString repositoryName() const { return repositoryName_; }
+    [[nodiscard]] QString branch() const { return entry_.getScope().getBranch(); }
+    [[nodiscard]] QString feedback() const { return feedback_; }
+    [[nodiscard]] openapi::AnswerHistoryScope scopeValue() const { return entry_.getScope(); }
     [[nodiscard]] QStringList scope() const;
     [[nodiscard]] qint64 expiresAtMs(int retentionDays) const;
     [[nodiscard]] AnswerResult result() const { return AnswerResult(entry_.getAnswer()); }
 
   private:
     openapi::AnswerHistoryEntry entry_;
+    QString repositoryName_;
+    QString feedback_;
 };
 
 } // namespace ctxfab

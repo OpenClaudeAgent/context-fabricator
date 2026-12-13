@@ -76,6 +76,31 @@ with sqlite3.connect(sys.argv[1]) as database:
 class AnswersTests : public QObject {
     Q_OBJECT
 
+    static void checkRemovedSource(ctxfab::Answers &answers, const ctxfab::SavedAnswer &saved) {
+        const auto draft = QStringLiteral("A question still in progress");
+        answers.setQuestion(draft);
+        answers.prepareResume(saved);
+        QTRY_COMPARE(answers.resumeStage(), QStringLiteral("chooseSource"));
+        QVERIFY(answers.resumeSourceLabels().isEmpty());
+        answers.chooseResumeSource(1);
+        QCOMPARE(answers.resumeStage(), QStringLiteral("chooseSource"));
+        answers.chooseResumeSource(0);
+        QTRY_COMPARE(answers.resumeStage(), QStringLiteral("confirm"));
+        QCOMPARE(answers.question(), draft);
+        answers.cancelResume();
+        QCOMPARE(answers.resumeStage(), QStringLiteral("idle"));
+        QCOMPARE(answers.question(), draft);
+        answers.prepareResume(saved);
+        QTRY_COMPARE(answers.resumeStage(), QStringLiteral("chooseSource"));
+        answers.chooseResumeSource(0);
+        QTRY_COMPARE(answers.resumeStage(), QStringLiteral("confirm"));
+        answers.replaceDraft();
+        QTRY_COMPARE(answers.resumeStage(), QStringLiteral("idle"));
+        QCOMPARE(answers.question(), saved.question());
+        QCOMPARE(answers.scopeRepositoryId(), QStringLiteral("0"));
+        QVERIFY(answers.resumeFeedback().isEmpty());
+    }
+
   private slots:
     void opensRetainedAnswersAndClearsSessionHistory() {
         const auto executable = qEnvironmentVariable("CTXFAB_TEST_BACKEND_EXECUTABLE");
@@ -148,6 +173,8 @@ class AnswersTests : public QObject {
         QCOMPARE(history.savedAnswer().scope(),
                  (QStringList{"Repository 9007199254740993", "Branch: main",
                               "Actions run: 9007199254740994", "Attempt: 5"}));
+        checkRemovedSource(answers, history.savedAnswer());
+        answers.setQuestion(Question);
         history.retranslate();
         history.deselect();
         QVERIFY(!history.savedAnswer().present());

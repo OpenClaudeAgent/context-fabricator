@@ -111,18 +111,12 @@ SurfaceDialog {
                     anchors.fill: parent
                     spacing: 9
 
-                    Label {
+                    PanelState {
                         Layout.fillWidth: true
-                        text: qsTr("Storage usage unavailable.")
-                        visible: dialog.confirmedLimit === 0 && !dialog.github.busy
-                        wrapMode: Text.WordWrap
-                    }
-                    BusyIndicator {
-                        Layout.alignment: Qt.AlignHCenter
-                        implicitWidth: 26
-                        implicitHeight: 26
-                        running: dialog.confirmedLimit === 0 && dialog.github.busy
-                        visible: running
+                        Layout.preferredHeight: 96
+                        visible: dialog.confirmedLimit === 0
+                        loading: dialog.github.busy
+                        message: loading ? qsTr("Loading GitHub…") : qsTr("Storage usage unavailable.")
                     }
                     MetricRow {
                         visible: dialog.confirmedLimit > 0

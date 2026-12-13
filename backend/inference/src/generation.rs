@@ -2,94 +2,33 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool};
+use std::time::Instant;
 
 use serde::Serialize;
-use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::supervisor::{Client, ManagedWorker, Profile, Runtime, WorkerError};
+use crate::supervisor::{ManagedWorker, Profile, Runtime, WorkerError};
 
 mod budget;
+mod catalog;
+mod completion;
+mod line_citations;
 mod policy;
+mod request;
 mod timing;
 pub use budget::ContextBudget;
+use catalog::MODELS;
+pub use catalog::{
+    ALTERNATE_FILE, ALTERNATE_LABEL, ALTERNATE_PROFILE, ALTERNATE_SHA256, GENERATION_FILE,
+    GENERATION_LABEL, GENERATION_PROFILE, GENERATION_SHA256, Model, valid_generation_alias,
+};
 pub use policy::{ComparisonDraft, ComparisonEvidence, Draft, MAX_PASSAGE_CITATIONS, Reference};
-use policy::{
-    LinkedDraft, SEARCH_PROMPT, SearchFormulation, answer_prompt, comparison_prompt,
-    comparison_schema, linked_evidence_prompt, quote_schema, search_schema,
+
+pub use request::{
+    CitationResolution, CompletionInput, LineCitationOptions, LineCitationPolicy, ReviewPrompt,
 };
 pub use timing::GenerationTiming;
-
-pub const GENERATION_PROFILE: &str = "qwen3-4b-instruct-2507-q4-k-m-3605803b-v1";
-pub const GENERATION_SHA256: &str =
-    "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597";
-pub const ALTERNATE_SHA256: &str =
-    "5bde5e9d883622acb02bf77fe7dcbc56a8b9a9ad4be78a72ca23a532658b4ecb";
-pub const GENERATION_FILE: &str = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
-pub const GENERATION_LABEL: &str = "Qwen3 4B · Q4_K_M";
-pub const ALTERNATE_PROFILE: &str = "qwen3-4b-instruct-2507-q5-k-m-5bde5e9d-v1";
-pub const ALTERNATE_FILE: &str = "Qwen3-4B-Instruct-2507-Q5_K_M.gguf";
-pub const ALTERNATE_LABEL: &str = "Qwen3 4B · Q5_K_M";
-
-#[derive(Clone, Serialize)]
-pub struct Model {
-    pub id: Cow<'static, str>,
-    pub label: Cow<'static, str>,
-    #[serde(skip)]
-    pub(crate) file: Cow<'static, str>,
-    #[serde(skip)]
-    fingerprint: Cow<'static, str>,
-}
-
-const MODELS: [Model; 2] = [
-    Model {
-        id: Cow::Borrowed(GENERATION_PROFILE),
-        label: Cow::Borrowed(GENERATION_LABEL),
-        file: Cow::Borrowed(GENERATION_FILE),
-        fingerprint: Cow::Borrowed(GENERATION_SHA256),
-    },
-    Model {
-        id: Cow::Borrowed(ALTERNATE_PROFILE),
-        label: Cow::Borrowed(ALTERNATE_LABEL),
-        file: Cow::Borrowed(ALTERNATE_FILE),
-        fingerprint: Cow::Borrowed(ALTERNATE_SHA256),
-    },
-];
-
-impl Model {
-    /// Resolve only a known curated or verified imported profile.
-    #[must_use]
-    pub fn managed(id: &str, label: &str, fingerprint: &str) -> Option<Self> {
-        MODELS
-            .iter()
-            .find(|model| model.id == id && model.fingerprint == fingerprint)
-            .cloned()
-            .or_else(|| Self::imported(id.to_owned(), label.to_owned(), fingerprint.to_owned()))
-    }
-
-    /// A verified imported profile always resolves to its own managed local filename.
-    #[must_use]
-    pub fn imported(id: String, label: String, fingerprint: String) -> Option<Self> {
-        (valid_imported_alias(&id) && valid_fingerprint(&fingerprint)).then(|| Self {
-            file: format!("{id}.gguf").into(),
-            id: id.into(),
-            label: label.into(),
-            fingerprint: fingerprint.into(),
-        })
-    }
-}
-
-fn valid_fingerprint(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
 
 /// Persistence for an explicitly confirmed model identity and its weight fingerprint.
 pub trait SelectionStore: Send + Sync {
@@ -103,20 +42,6 @@ pub trait SelectionStore: Send + Sync {
 
 #[derive(Debug)]
 pub struct SelectionStoreError;
-
-#[must_use]
-pub fn valid_generation_alias(alias: &str) -> bool {
-    matches!(alias, GENERATION_PROFILE | ALTERNATE_PROFILE) || valid_imported_alias(alias)
-}
-
-fn valid_imported_alias(alias: &str) -> bool {
-    alias.strip_prefix("hf-").is_some_and(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    })
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum GenerationError {
@@ -155,6 +80,26 @@ pub enum PassagePacking {
     RankPrefixFirst(usize),
 }
 
+/// A model-proposed source range before attempting to reopen it against the prompt.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedLineCitation {
+    pub passage: usize,
+    pub start_line: i64,
+    pub end_line: i64,
+}
+
+/// The candidate and decision from an optional second model completion.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindingReviewCapture {
+    pub candidate: Draft,
+    pub supported: bool,
+    pub complete: bool,
+    pub facts: serde_json::Value,
+    pub extra_error: Option<bool>,
+}
+
 pub struct GenerationResult<T> {
     pub draft: T,
     pub timing: Option<GenerationTiming>,
@@ -163,6 +108,8 @@ pub struct GenerationResult<T> {
     pub optional_context: bool,
     /// User message actually selected for completion, when requested by the local client.
     pub completion_prompt: Option<String>,
+    pub proposed_line_citations: Vec<ProposedLineCitation>,
+    pub finding_review: Option<FindingReviewCapture>,
 }
 
 pub enum GenerationAttempt<T> {
@@ -213,6 +160,7 @@ pub struct Request<'a> {
     generation: &'a Generation,
     active: Arc<Active>,
     capture_context: bool,
+    line_citation_policy: Option<&'static dyn LineCitationPolicy>,
     _operation: MutexGuard<'a, ()>,
 }
 
@@ -400,6 +348,7 @@ impl Generation {
             generation: self,
             active,
             capture_context: false,
+            line_citation_policy: None,
             _operation: operation,
         })
     }
@@ -513,338 +462,10 @@ impl Generation {
     }
 }
 
-impl Request<'_> {
-    #[must_use]
-    pub fn with_context_capture(mut self, enabled: bool) -> Self {
-        self.capture_context = enabled;
-        self
-    }
-
-    #[must_use]
-    pub const fn captures_context(&self) -> bool {
-        self.capture_context
-    }
-
-    #[must_use]
-    pub fn model(&self) -> &str {
-        &self.active.model.id
-    }
-
-    /// # Errors
-    /// Returns cancellation when the active request has been interrupted.
-    pub fn check_cancelled(&self) -> Result<(), GenerationError> {
-        if self.active.cancelled.load(Ordering::Acquire) {
-            Err(GenerationError::Cancelled)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Produce an optional search query using the active answer model.
-    ///
-    /// # Errors
-    /// Returns cancellation or admission errors; unavailable or invalid optional output falls back.
-    pub fn search_formulation(
-        &self,
-        question: &str,
-        timeout: Duration,
-    ) -> Result<Option<String>, GenerationError> {
-        let result = self
-            .active
-            .worker
-            .run_interruptible(Some(&self.active.cancelled), |client| {
-                let Some(deadline) = Instant::now().checked_add(timeout) else {
-                    return Ok(None);
-                };
-                let client = client.with_deadline(Some(deadline));
-                let mut request = payload(self.model(), question, SEARCH_PROMPT, &search_schema());
-                request["max_tokens"] = json!(96);
-                Ok(
-                    generate::<SearchFormulation>(&client, self.model(), &request, 0)
-                        .ok()
-                        .map(|result| result.draft.query)
-                        .filter(|query| !query.trim().is_empty() && query.len() <= 1024),
-                )
-            });
-        if self.active.cancelled.load(Ordering::Acquire) {
-            return Err(GenerationError::Cancelled);
-        }
-        match result {
-            Err(GenerationError::Runtime | GenerationError::Output | GenerationError::Deadline) => {
-                Ok(None)
-            }
-            other => other,
-        }
-    }
-
-    /// # Errors
-    /// Returns a typed error when generation was cancelled, the worker failed, or the draft is invalid.
-    pub fn generate(
-        &self,
-        evidence_count: usize,
-        prioritize_policy: bool,
-        within_request_budget: bool,
-        record_context: impl FnOnce(ContextBudget),
-        render: impl Fn(usize) -> String,
-    ) -> Result<GenerationAttempt<Draft>, GenerationError> {
-        self.generate_with_packing(
-            PassagePacking::Compact(evidence_count),
-            prioritize_policy,
-            within_request_budget,
-            record_context,
-            |count, _| Some(render(count)),
-        )
-    }
-
-    /// Measure ranked prefixes before trying smaller code passages when allowed.
-    ///
-    /// # Errors
-    /// Returns cancellation, worker admission errors or invalid model output.
-    pub fn generate_with_packing(
-        &self,
-        packing: PassagePacking,
-        prioritize_policy: bool,
-        within_request_budget: bool,
-        record_context: impl FnOnce(ContextBudget),
-        render: impl Fn(usize, bool) -> Option<String>,
-    ) -> Result<GenerationAttempt<Draft>, GenerationError> {
-        let (plan, rank_prefix) = match packing {
-            PassagePacking::Compact(count) => ((1..=count).into(), false),
-            PassagePacking::RankPrefixFirst(count) => (budget::Plan::RankPrefixFirst(count), true),
-        };
-        let instruction = answer_prompt(prioritize_policy);
-        self.complete(
-            plan,
-            |count, preferred| {
-                if preferred && !rank_prefix {
-                    return None;
-                }
-                render(count, preferred)
-            },
-            |_| &instruction,
-            |count, _| quote_schema(false, count),
-            within_request_budget.then(|| self.started + Duration::from_secs(45)),
-            record_context,
-        )
-    }
-
-    /// Try both parts of a declaration and usage within a single local draft.
-    ///
-    /// # Errors
-    /// Returns cancellation or a generation admission error when the request cannot continue.
-    pub fn generate_linked(
-        &self,
-        record_context: impl FnOnce(ContextBudget),
-        render: impl Fn() -> String,
-    ) -> Result<GenerationAttempt<Draft>, GenerationError> {
-        self.check_cancelled()?;
-        let now = Instant::now();
-        let latest = self.started + Duration::from_secs(35);
-        let deadline = latest.min(now + Duration::from_secs(12));
-        if now >= deadline {
-            return Ok(GenerationAttempt::WithoutDraft(GenerationStop::Deadline));
-        }
-        let instruction = linked_evidence_prompt();
-        let result = self.complete::<LinkedDraft>(
-            (2..=2).into(),
-            |_, optional| (!optional).then(&render),
-            |_| &instruction,
-            |count, _| quote_schema(true, count),
-            Some(deadline),
-            record_context,
-        );
-        match result {
-            Ok(GenerationAttempt::Completed(result)) => {
-                Ok(GenerationAttempt::Completed(GenerationResult {
-                    draft: Draft {
-                        answer: result.draft.answer,
-                        citations: result.draft.citations,
-                    },
-                    timing: result.timing,
-                    evidence_count: result.evidence_count,
-                    optional_context: result.optional_context,
-                    completion_prompt: result.completion_prompt,
-                }))
-            }
-            Ok(GenerationAttempt::WithoutDraft(stop)) => Ok(GenerationAttempt::WithoutDraft(stop)),
-            Err(GenerationError::Runtime) => Ok(GenerationAttempt::WithoutDraft(
-                GenerationStop::WorkerUnavailable,
-            )),
-            Err(GenerationError::Output) => Ok(GenerationAttempt::WithoutDraft(
-                GenerationStop::InvalidOutput,
-            )),
-            Err(GenerationError::Deadline) => {
-                Ok(GenerationAttempt::WithoutDraft(GenerationStop::Deadline))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    /// # Errors
-    /// Returns a typed error when generation was cancelled, failed, or returned an invalid selection.
-    pub fn compare(
-        &self,
-        pairs: usize,
-        record_context: impl FnOnce(ContextBudget),
-        render: impl Fn(usize, bool) -> Option<String>,
-    ) -> Result<GenerationAttempt<ComparisonDraft>, GenerationError> {
-        self.complete(
-            (1..=pairs).into(),
-            render,
-            comparison_prompt,
-            comparison_schema,
-            None,
-            record_context,
-        )
-    }
-
-    /// Try a second constrained draft within the original generation time budget.
-    /// # Errors
-    /// Returns cancellation or a worker error while time remains.
-    pub fn compare_remaining(
-        &self,
-        pairs: usize,
-        record_context: impl FnOnce(ContextBudget),
-        render: impl Fn(usize, bool) -> Option<String>,
-    ) -> Result<GenerationAttempt<ComparisonDraft>, GenerationError> {
-        self.check_cancelled()?;
-        let deadline = self.started + Duration::from_secs(45);
-        if Instant::now() >= deadline {
-            return Ok(GenerationAttempt::WithoutDraft(GenerationStop::Deadline));
-        }
-        let result = self.complete(
-            (1..=pairs).into(),
-            render,
-            comparison_prompt,
-            comparison_schema,
-            Some(deadline),
-            record_context,
-        );
-        match result {
-            Err(GenerationError::Deadline) => {
-                Ok(GenerationAttempt::WithoutDraft(GenerationStop::Deadline))
-            }
-            Err(GenerationError::Runtime) if Instant::now() >= deadline => Ok(
-                GenerationAttempt::WithoutDraft(GenerationStop::WorkerUnavailable),
-            ),
-            result => result,
-        }
-    }
-
-    fn complete<'a, T: serde::de::DeserializeOwned>(
-        &self,
-        plan: budget::Plan,
-        render: impl Fn(usize, bool) -> Option<String>,
-        system: impl Fn(bool) -> &'a str,
-        schema: impl Fn(usize, bool) -> Value,
-        deadline: Option<Instant>,
-        record_context: impl FnOnce(ContextBudget),
-    ) -> Result<GenerationAttempt<T>, GenerationError> {
-        let result =
-            self.active
-                .worker
-                .run_until(Some(&self.active.cancelled), deadline, |client| {
-                    let model = self.model();
-                    let (budget, payload) = budget::fit(
-                        client,
-                        model,
-                        &self.active.cancelled,
-                        plan,
-                        |count, optional| {
-                            render(count, optional).map(|prompt| {
-                                payload(model, &prompt, system(optional), &schema(count, optional))
-                            })
-                        },
-                    )?;
-                    // Budget probes and the selected completion payload are distinct.
-                    record_context(budget);
-                    let Some((mut payload, optional)) = payload else {
-                        return Ok(GenerationAttempt::WithoutDraft(
-                            GenerationStop::ContextLimit,
-                        ));
-                    };
-                    let mut result = generate(client, model, &payload, budget.admitted)?;
-                    result.optional_context = optional;
-                    if self.capture_context
-                        && let Value::String(prompt) = payload["messages"][1]["content"].take()
-                    {
-                        result.completion_prompt = Some(prompt);
-                    }
-                    Ok(GenerationAttempt::Completed(result))
-                });
-        if self.active.cancelled.load(Ordering::Acquire) {
-            return Err(GenerationError::Cancelled);
-        }
-        result
-    }
-
-    /// Linearizes normal completion against cancellation.
-    ///
-    /// # Errors
-    /// Returns a cancellation error if cancellation won the race.
-    pub fn finish(self) -> Result<(), GenerationError> {
-        let mut state = self
-            .generation
-            .state
-            .lock()
-            .map_err(|_| GenerationError::Runtime)?;
-        state.request = None;
-        if self.active.cancelled.load(Ordering::Acquire) {
-            return Err(GenerationError::Cancelled);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Request<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.generation.state.lock() {
-            state.request = None;
-        }
-    }
-}
-
-fn payload(model: &str, prompt: &str, system: &str, schema: &Value) -> Value {
-    json!({
-        "model": model,
-        "temperature": 0,
-        "max_tokens": budget::OUTPUT_TOKENS,
-        "stream": false,
-        "messages": [
-            {"role":"system","content":system},
-            {"role":"user","content":prompt}
-        ],
-        "response_format": {"type":"json_schema","schema":schema}
-    })
-}
-
-fn generate<T: serde::de::DeserializeOwned>(
-    client: &Client,
-    model: &str,
-    payload: &Value,
-    evidence_count: usize,
-) -> Result<GenerationResult<T>, GenerationError> {
-    let bytes = client.post("/v1/chat/completions", payload)?;
-    let response: Value = serde_json::from_slice(&bytes).map_err(|_| GenerationError::Output)?;
-    let choice = &response["choices"][0];
-    if response["model"] != model || choice["finish_reason"] != "stop" {
-        return Err(GenerationError::Output);
-    }
-    let text = choice["message"]["content"]
-        .as_str()
-        .ok_or(GenerationError::Output)?;
-    Ok(GenerationResult {
-        draft: serde_json::from_str(text).map_err(|_| GenerationError::Output)?,
-        timing: GenerationTiming::from_llama(&response["timings"]),
-        evidence_count,
-        optional_context: false,
-        completion_prompt: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     struct UnreadableSelection;
 
@@ -925,7 +546,7 @@ mod tests {
             Ok(GenerationAttempt::WithoutDraft(GenerationStop::Deadline))
         ));
         assert!(matches!(
-            request.generate(1, false, true, |_| unreachable!(), |_| unreachable!()),
+            request.generate(1, true, |_| unreachable!(), |_| unreachable!()),
             Err(GenerationError::Deadline)
         ));
         generation.cancel(id)?;

@@ -10,6 +10,7 @@ Flow {
     signal traceRequested(string traceId, string spanId)
 
     spacing: 8
+    layoutDirection: Qt.RightToLeft
     visible: links.length > 0
 
     Repeater {

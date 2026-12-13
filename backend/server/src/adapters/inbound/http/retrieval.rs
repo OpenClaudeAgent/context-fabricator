@@ -14,8 +14,8 @@ use super::{
 };
 use crate::application::{
     Failure,
-    inference_setup::{EmbeddingSelectionError, embedding_models},
-    retrieval::{Progress, RetrievalError},
+    inference_setup::{EmbeddingSelectionError, embedding_models, valid_selection_profile},
+    retrieval::{Progress, RetrievalError, valid_rebuild_limit},
 };
 
 pub(super) fn routes() -> Router<Api> {
@@ -53,14 +53,7 @@ async fn select_model(
     input: Result<Json<ModelSelection>, JsonRejection>,
 ) -> Response {
     let update = match input {
-        Ok(Json(update))
-            if (1..=128).contains(&update.profile.len())
-                && update.profile.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-                }) =>
-        {
-            update
-        }
+        Ok(Json(update)) if valid_selection_profile(&update.profile) => update,
         _ => {
             return problem(
                 StatusCode::BAD_REQUEST,
@@ -162,16 +155,16 @@ async fn rebuild(
     State(api): State<Api>,
     input: Result<Query<Rebuild>, QueryRejection>,
 ) -> Response {
-    let Ok(Query(Rebuild {
-        limit: limit @ 1..=32,
-    })) = input
-    else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_rebuild_limit",
-            "Supply a rebuild batch limit from 1 to 32.".into(),
-            Some("limit"),
-        );
+    let limit = match input {
+        Ok(Query(Rebuild { limit })) if valid_rebuild_limit(limit) => limit,
+        _ => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_rebuild_limit",
+                "Supply a rebuild batch limit from 1 to 32.".into(),
+                Some("limit"),
+            );
+        }
     };
     retrieval_response(move || {
         api.retrieval
@@ -192,7 +185,16 @@ pub(super) async fn retrieval_response<T: Serialize + Send + 'static>(
 }
 
 pub(super) fn retrieval_rejection(error: RetrievalError) -> Response {
-    let code = match error {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        retrieval_problem_code(error),
+        error.to_string(),
+        None,
+    )
+}
+
+pub(super) const fn retrieval_problem_code(error: RetrievalError) -> &'static str {
+    match error {
         RetrievalError::NotConfigured => "embedding_not_configured",
         RetrievalError::Runtime => "embedding_runtime_unavailable",
         RetrievalError::Disabled => "embedding_index_disabled",
@@ -202,11 +204,5 @@ pub(super) fn retrieval_rejection(error: RetrievalError) -> Response {
         RetrievalError::StorageLimit => "github_storage_limit",
         RetrievalError::Vector => "embedding_vector_invalid",
         RetrievalError::PassageTooLarge => "embedding_passage_too_large",
-    };
-    problem(
-        StatusCode::SERVICE_UNAVAILABLE,
-        code,
-        error.to_string(),
-        None,
-    )
+    }
 }

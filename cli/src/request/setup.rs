@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{RequestFailure, command::SetupCommand};
+use crate::{command::SetupCommand, request::RequestFailure};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -107,38 +107,6 @@ ColumnLayout {
         text: qsTr("Telemetry Logs")
     }
 
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: 16
-        visible: !header.hasEvents && !header.hasLogs
-        spacing: 4
-
-        Label {
-            Layout.fillWidth: true
-            color: Theme.text
-            font.weight: Font.DemiBold
-            text: {
-                if (header.logs.busy)
-                    return qsTr("Loading logs…");
-                if (!header.logs.ready)
-                    return qsTr("Logs Unavailable");
-                if (header.logs.feedback !== "")
-                    return qsTr("Couldn’t Load Logs");
-                if (header.logs.query.trim() !== "")
-                    return qsTr("No logs match this search");
-                return header.logs.allLevels ? qsTr("No Logs Yet") : qsTr("No Logs at This Level");
-            }
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text !== ""
-            text: header.logs.feedback
-            textFormat: Text.PlainText
-            color: Theme.muted
-            wrapMode: Text.Wrap
-        }
-    }
-
     component SectionHeading: Label {
         Layout.fillWidth: true
         Layout.leftMargin: 12

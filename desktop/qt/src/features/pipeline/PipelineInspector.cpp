@@ -1,31 +1,15 @@
 #include "PipelineInspector.h"
 
 #include "BackendSupervisor.h"
-#include "DefaultApi.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QTimer>
-#include <QUuid>
 #include <algorithm>
 
 namespace ctxfab {
 namespace {
-
-using Api = openapi::DefaultApi;
-using Worker = openapi::HttpRequestWorker;
-
-QString traceId(const Worker &worker) {
-    const auto headers = worker.getResponseHeaders();
-    for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-        if (it.key().compare(QLatin1StringView("X-Context-Trace-Id"), Qt::CaseInsensitive) == 0) {
-            return it.value();
-        }
-    }
-    return {};
-}
 
 QUrl sourceReference(const QString &source) {
     const QUrl url(source, QUrl::StrictMode);
@@ -61,6 +45,29 @@ QJsonValue inspectionValue(const QJsonObject &pipeline, const QString &key,
 
 bool validQuery(const QString &query) { return !query.isEmpty() && query.toUcs4().size() <= 512; }
 
+int failureStageIndex(const AnswerResult &result) {
+    const auto stage = result.payload().getInspectionFailure().getStage();
+    if (stage == QStringLiteral("retrieval")) {
+        return 2;
+    }
+    if (stage == QStringLiteral("context")) {
+        return 5;
+    }
+    if (stage == QStringLiteral("generation")) {
+        return 6;
+    }
+    return stage == QStringLiteral("verification") ? 7 : -1;
+}
+
+QString attemptKey(const BenchmarkCase &question) {
+    return question.action ? BenchmarkCatalog::key(*question.action) : QString{};
+}
+
+bool sameQuestion(const BenchmarkCase &left, const BenchmarkCase &right) {
+    return left.query == right.query && left.expected == right.expected &&
+           left.source == right.source && attemptKey(left) == attemptKey(right);
+}
+
 } // namespace
 
 PipelineInspector::PipelineInspector(BackendSupervisor &backend, QSettings &settings)
@@ -68,7 +75,7 @@ PipelineInspector::PipelineInspector(BackendSupervisor &backend, QSettings &sett
     connect(&sources_, &BenchmarkSources::suitesChanged, this, &PipelineInspector::rebuildSuites);
     connect(&sources_, &BenchmarkSources::changed, this, &PipelineInspector::changed);
     connect(&backend_, &BackendSupervisor::changed, this, [this] {
-        if (busy_) {
+        if (busy()) {
             finish(tr("Request interrupted"));
         }
         emit changed();
@@ -76,17 +83,34 @@ PipelineInspector::PipelineInspector(BackendSupervisor &backend, QSettings &sett
     rebuildSuites();
 }
 
-void PipelineInspector::open() { sources_.open(); }
+void PipelineInspector::open() {
+    selectSuite(selectedSearchScope() < 0 ? -1 : selectedSuite_);
+    sources_.open();
+}
 
 void PipelineInspector::rebuildSuites() {
-    const auto id = selected() ? selected()->id : QString{};
-    suites_ = sources_.suites();
-    if (imported_) {
-        suites_.append(*imported_);
+    if (busy()) {
+        refreshSuitesAfterRun_ = true;
+        return;
     }
-    const auto match = std::ranges::find(suites_, id, &BenchmarkSuite::id);
-    selectedSuite_ = match == suites_.end() ? -1 : static_cast<int>(match - suites_.begin());
-    results_.clear();
+    const auto *previous = selected();
+    const auto id =
+        questionSelection_ ? questionSelection_->suite : (previous ? previous->id : QString{});
+    auto updated = sources_.suites();
+    if (imported_) {
+        updated.append(*imported_);
+    }
+    const auto match = std::ranges::find(updated, id, &BenchmarkSuite::id);
+    const bool matchingQuestions =
+        previous && match != updated.end() &&
+        std::ranges::equal(previous->questions, match->questions, sameQuestion);
+    selectedSuite_ = match == updated.end() ? -1 : static_cast<int>(match - updated.begin());
+    suites_ = std::move(updated);
+    if (!matchingQuestions) {
+        results_.clear();
+        benchmarkRun_ = false;
+        finished_ = total_ = 0;
+    }
     emit changed();
 }
 
@@ -104,18 +128,80 @@ QStringList PipelineInspector::suites() const {
     return labels;
 }
 
+QList<int> PipelineInspector::searchScopeIndices() const {
+    QList<int> indices{-1};
+    for (int index = 0; index < suites_.size(); ++index) {
+        const auto &suite = suites_.at(index);
+        if (suite.reference || suite.localScope || !suite.documents.isEmpty()) {
+            indices.append(index);
+        }
+    }
+    return indices;
+}
+
+QStringList PipelineInspector::searchScopes() const {
+    QStringList labels;
+    for (const auto index : searchScopeIndices()) {
+        labels.append(index == -1 ? tr("All Connected Sources") : suites_.at(index).title);
+    }
+    return labels;
+}
+
+int PipelineInspector::selectedSearchScope() const {
+    return static_cast<int>(searchScopeIndices().indexOf(selectedSuite_));
+}
+
+void PipelineInspector::selectSearchScope(int index) {
+    const auto indices = searchScopeIndices();
+    if (index >= 0 && index < indices.size()) {
+        selectSuite(indices.at(index));
+    }
+}
+
+QString PipelineInspector::rowActivity(int index) const {
+    if (!benchmarkRun_ || !busy()) {
+        return {};
+    }
+    if (current_ && current_->row == index) {
+        return stopping() ? tr("Stopping…") : tr("Running");
+    }
+    if (std::ranges::any_of(queue_,
+                            [index](const auto &pending) { return pending.row == index; })) {
+        return tr("Queued");
+    }
+    return {};
+}
+
 QList<BenchmarkResultRow> PipelineInspector::rows() const {
     QList<BenchmarkResultRow> rows;
-    if (!selected()) {
+    const auto *suite = selected();
+    if (!suite) {
         return rows;
     }
     int index = 0;
-    for (const auto &item : selected()->questions) {
-        const auto result = results_.value(index++);
+    for (const auto &item : suite->questions) {
+        const auto result = results_.value(index);
+        const auto activity = rowActivity(index);
         const auto reference = sourceReference(item.source);
-        rows.append({item.query, sourceLabel(reference, item.source), reference, item.expected,
+        const auto source = sourceLabel(reference, item.source);
+        rows.append({item.query, source.isEmpty() ? suite->title : source, reference, item.expected,
                      result.result.payload().getOutcome(), result.error, result.result.text(),
-                     result.result.present() || !result.error.isEmpty()});
+                     result.result.present() || !result.error.isEmpty(), activity, index++,
+                     failureStageIndex(result.result), result.result});
+    }
+    return rows;
+}
+
+QList<PipelineQuestionRow> PipelineInspector::questions() const {
+    QList<PipelineQuestionRow> rows;
+    for (int suiteIndex = 0; suiteIndex < suites_.size(); ++suiteIndex) {
+        const auto &suite = suites_.at(suiteIndex);
+        const auto source = suite.reference ? suite.reference->getRepository() : suite.title;
+        int caseIndex = 0;
+        for (const auto &item : suite.questions) {
+            rows.append({suiteIndex, caseIndex++, item.title.isEmpty() ? item.query : item.title,
+                         item.query, item.action ? item.action->getRepository() : source});
+        }
     }
     return rows;
 }
@@ -138,12 +224,50 @@ bool PipelineInspector::sourceReady() const {
     return selected() && selected()->ready && backend_.session() && !sources_.busy();
 }
 
+const BenchmarkCase *PipelineInspector::selectedCase() const {
+    const auto *suite = selected();
+    if (!questionSelection_ || !suite || suite->id != questionSelection_->suite) {
+        return nullptr;
+    }
+    const auto match = std::ranges::find_if(suite->questions, [this](const auto &question) {
+        return question.query == questionSelection_->query &&
+               attemptKey(question) == questionSelection_->attempt;
+    });
+    return match == suite->questions.end() ? nullptr : &*match;
+}
+
+void PipelineInspector::rememberQuestion(const BenchmarkSuite &suite,
+                                         const BenchmarkCase &question) {
+    questionSelection_ = QuestionSelection{suite.id, question.query, attemptKey(question)};
+}
+
+bool PipelineInspector::selectedQuestionUnavailable() const {
+    return questionSelection_ && !selectedCase();
+}
+
+bool PipelineInspector::canAsk() const {
+    if (busy() || sources_.busy() || !backend_.session() || selectedQuestionUnavailable()) {
+        return false;
+    }
+    const auto *suite = selected();
+    return !suite || (suite->ready && (suite->reference || suite->localScope ||
+                                       !suite->documents.isEmpty() || questionSelection_));
+}
+
 bool PipelineInspector::hybridAvailable() const {
     return selected() && selected()->reference.has_value();
 }
 
 void PipelineInspector::selectSuite(int index) {
-    if (busy_ || index < -1 || index >= suites_.size() || index == selectedSuite_) {
+    if (busy() || index < -1 || index >= suites_.size()) {
+        return;
+    }
+    const bool hadSelection = questionSelection_.has_value();
+    questionSelection_.reset();
+    if (index == selectedSuite_) {
+        if (hadSelection) {
+            emit changed();
+        }
         return;
     }
     selectedSuite_ = index;
@@ -152,6 +276,25 @@ void PipelineInspector::selectSuite(int index) {
     hybridProblem_ = false;
     finished_ = 0;
     total_ = 0;
+    benchmarkRun_ = false;
+    emit changed();
+}
+
+void PipelineInspector::selectQuestion(int suiteIndex, int caseIndex) {
+    if (busy() || sources_.busy() || suiteIndex < 0 || suiteIndex >= suites_.size()) {
+        return;
+    }
+    const auto &suite = suites_.at(suiteIndex);
+    if (caseIndex < 0 || caseIndex >= suite.questions.size()) {
+        return;
+    }
+    selectSuite(suiteIndex);
+    rememberQuestion(suite, suite.questions.at(caseIndex));
+    result_ = {};
+    traceId_.clear();
+    inspectedQuestion_.clear();
+    inspectedSource_.clear();
+    feedback_.clear();
     emit changed();
 }
 
@@ -169,7 +312,7 @@ void PipelineInspector::selectDefaultBenchmark() {
 }
 
 void PipelineInspector::setHybrid(bool enabled) {
-    if (busy_ || hybrid_ == enabled) {
+    if (busy() || hybrid_ == enabled) {
         return;
     }
     hybrid_ = enabled;
@@ -177,13 +320,13 @@ void PipelineInspector::setHybrid(bool enabled) {
 }
 
 void PipelineInspector::runQuestion(int index) {
-    if (sourceReady() && !busy_ && index >= 0 && index < selected()->questions.size()) {
+    if (sourceReady() && !busy() && index >= 0 && index < selected()->questions.size()) {
         begin(*selected(), {{index, selected()->questions.at(index)}});
     }
 }
 
 void PipelineInspector::runAll() {
-    if (!sourceReady() || busy_) {
+    if (!sourceReady() || busy()) {
         return;
     }
     QList<Pending> cases;
@@ -194,225 +337,23 @@ void PipelineInspector::runAll() {
     begin(*selected(), std::move(cases));
 }
 
-void PipelineInspector::ask(const QString &question, int selectedCase) {
+void PipelineInspector::ask(const QString &question) {
     const auto query = question.trimmed();
-    if (!validQuery(query) || busy_ || sources_.busy() || !backend_.session()) {
+    if (!validQuery(query) || !canAsk()) {
         return;
     }
-    if (const auto *suite = selected()) {
-        if (sourceReady()) {
-            askInSuite(*suite, query, selectedCase);
-        }
-    } else {
+    const auto *suite = selected();
+    if (!suite) {
         begin({}, {{-1, {query, {}, {}}}});
-    }
-}
-
-void PipelineInspector::askInSuite(const BenchmarkSuite &suite, const QString &query,
-                                   int selectedCase) {
-    const bool hasCase = selectedCase >= 0 && selectedCase < suite.questions.size();
-    if (!hasCase && !suite.reference && !suite.localScope && suite.documents.isEmpty()) {
         return;
     }
-    auto item = hasCase ? suite.questions.at(selectedCase) : BenchmarkCase{query, {}, {}};
+    const auto *picked = selectedCase();
+    auto item = picked ? *picked : BenchmarkCase{query, {}, {}};
     if (item.query != query) {
         item.expected.clear();
     }
     item.query = query;
-    begin(suite, {{-1, std::move(item)}});
-}
-
-void PipelineInspector::begin(BenchmarkSuite scope, QList<Pending> cases) {
-    if (cases.isEmpty()) {
-        return;
-    }
-    for (const auto &pending : cases) {
-        results_.remove(pending.row);
-    }
-    scope_ = std::move(scope);
-    queue_ = std::move(cases);
-    total_ = static_cast<int>(queue_.size());
-    finished_ = 0;
-    indexed_ = 0;
-    indexTotal_ = 0;
-    busyRetries_ = 0;
-    ++runEpoch_;
-    busy_ = true;
-    stopping_ = false;
-    feedback_.clear();
-    hybridProblem_ = false;
-    emit changed();
-    if (hybrid_ && scope_.reference) {
-        indexBatch();
-    } else {
-        sendNext();
-    }
-}
-
-void PipelineInspector::indexBatch() {
-    const auto session = backend_.session();
-    if (!busy_ || stopping_ || !session) {
-        return;
-    }
-    auto *api = request_.begin(*session);
-    connect(api, &Api::embedBenchmarkCorpusBatchSignalFull, this,
-            [this](const Worker *, const openapi::RetrievalProgress &progress) {
-                acceptIndexProgress(progress);
-            });
-    connect(api, &Api::embedBenchmarkCorpusBatchSignalErrorFull, this,
-            &PipelineInspector::rejectIndexBatch);
-    api->embedBenchmarkCorpusBatch(*scope_.reference);
-}
-
-void PipelineInspector::acceptIndexProgress(const openapi::RetrievalProgress &progress) {
-    const bool incomplete = progress.getState() == QStringLiteral("incomplete");
-    const bool stalled = incomplete && indexTotal_ > 0 && progress.getIndexed() <= indexed_;
-    if (!progress.isValid() || progress.getTotal() < progress.getIndexed() || stalled) {
-        finish(tr("Invalid response from the backend"));
-        return;
-    }
-    indexed_ = progress.getIndexed();
-    indexTotal_ = progress.getTotal();
-    busyRetries_ = 0;
-    emit changed();
-    if (progress.getState() == QStringLiteral("ready")) {
-        indexTotal_ = 0;
-        sendNext();
-    } else if (incomplete) {
-        indexBatch();
-    } else {
-        hybridProblem_ = true;
-        finish(tr("Hybrid requires a working embedding model. Check Models in Settings."));
-    }
-}
-
-void PipelineInspector::rejectIndexBatch(const Worker *worker) {
-    const auto problem = openapi::Problem(QString::fromUtf8(worker->response));
-    if (problem.getCode() == QStringLiteral("embedding_busy") && busyRetries_++ < 8) {
-        QTimer::singleShot(250, this, [this, epoch = runEpoch_] {
-            if (epoch == runEpoch_) {
-                indexBatch();
-            }
-        });
-        return;
-    }
-    hybridProblem_ = QStringList{"embedding_not_configured", "embedding_runtime_unavailable",
-                                 "embedding_index_disabled"}
-                         .contains(problem.getCode());
-    finish(LocalApiRequest::rejection(*worker, tr("Backend request failed")));
-}
-
-void PipelineInspector::sendNext() {
-    const auto session = backend_.session();
-    if (queue_.isEmpty() || stopping_ || !session) {
-        finish(stopping_ ? tr("Benchmark stopped.") : QString{});
-        return;
-    }
-    current_ = queue_.takeFirst();
-    requestId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    auto *api = request_.begin(*session);
-    const auto &question = current_->question;
-    const bool benchmark = scope_.reference || question.action || !scope_.documents.isEmpty();
-    setupAnswerSignals(api, benchmark);
-    if (!benchmark) {
-        auto input = scope_.localScope.value_or(openapi::Question{});
-        input.setRequestId(requestId_);
-        input.setQuery(question.query);
-        input.setInspectPipeline(true);
-        api->askQuestion(input);
-        return;
-    }
-    sendBenchmark(*api, question);
-}
-
-void PipelineInspector::sendBenchmark(Api &api, const BenchmarkCase &question) {
-    openapi::BenchmarkQuestion input;
-    input.setRequestId(requestId_);
-    input.setQuery(question.query);
-    if (scope_.reference) {
-        input.setReference(*scope_.reference);
-        input.setRetrieval(hybrid_ ? QStringLiteral("hybrid") : QStringLiteral("bm25"));
-    } else if (question.action) {
-        input.setAction(*question.action);
-    } else {
-        input.setDocuments(scope_.documents);
-    }
-    api.askBenchmarkQuestion(input);
-}
-
-void PipelineInspector::setupAnswerSignals(Api *api, bool benchmark) {
-    if (benchmark) {
-        connect(api, &Api::askBenchmarkQuestionSignalFull, this, &PipelineInspector::accept);
-        connect(api, &Api::askBenchmarkQuestionSignalErrorFull, this, &PipelineInspector::reject);
-    } else {
-        connect(api, &Api::askQuestionSignalFull, this, &PipelineInspector::accept);
-        connect(api, &Api::askQuestionSignalErrorFull, this, &PipelineInspector::reject);
-    }
-}
-
-void PipelineInspector::accept(const Worker *worker, const openapi::LocalAnswer &answer) {
-    if (!answer.isValid()) {
-        complete({{}, tr("Invalid response from the backend"), ctxfab::traceId(*worker)});
-        return;
-    }
-    complete({AnswerResult(answer), {}, ctxfab::traceId(*worker)});
-}
-
-void PipelineInspector::reject(const Worker *worker) {
-    complete({{},
-              LocalApiRequest::rejection(*worker, tr("Backend request failed")),
-              ctxfab::traceId(*worker)});
-}
-
-void PipelineInspector::complete(const Result &result) {
-    if (current_ && !stopping_) {
-        if (current_->row < 0) {
-            inspect(*current_, result);
-            feedback_ = result.error;
-        } else {
-            results_.insert(current_->row, result);
-        }
-        ++finished_;
-        emit changed();
-    }
-    current_.reset();
-    requestId_.clear();
-    sendNext();
-}
-
-void PipelineInspector::stop() {
-    if (!busy_ || stopping_) {
-        return;
-    }
-    stopping_ = true;
-    queue_.clear();
-    const auto session = backend_.session();
-    if (session && !requestId_.isEmpty()) {
-        auto *api = cancel_.begin(*session);
-        connect(api, &Api::cancelAnswerSignalFull, this,
-                [this](const Worker *) { finish(tr("Benchmark stopped.")); });
-        connect(api, &Api::cancelAnswerSignalErrorFull, this,
-                [this](const Worker *) { finish(tr("Benchmark stopped.")); });
-        api->cancelAnswer(requestId_);
-        emit changed();
-    } else {
-        finish(tr("Benchmark stopped."));
-    }
-}
-
-void PipelineInspector::finish(const QString &message) {
-    request_.cancel();
-    cancel_.cancel();
-    queue_.clear();
-    current_.reset();
-    requestId_.clear();
-    indexTotal_ = 0;
-    busy_ = false;
-    stopping_ = false;
-    if (!message.isEmpty()) {
-        feedback_ = message;
-    }
-    emit changed();
+    begin(*suite, {{-1, std::move(item)}});
 }
 
 void PipelineInspector::inspectResult(int index) {
@@ -421,7 +362,9 @@ void PipelineInspector::inspectResult(int index) {
         return;
     }
     inspectedSource_ = selected()->title;
-    inspect({index, selected()->questions.at(index)}, results_.value(index));
+    const auto &question = selected()->questions.at(index);
+    rememberQuestion(*selected(), question);
+    inspect({index, question}, results_.value(index));
     emit changed();
 }
 
@@ -433,6 +376,8 @@ void PipelineInspector::inspect(const Pending &question, const Result &result) {
     result_ = result.result;
     traceId_ = result.trace;
 }
+
+int PipelineInspector::diagnosticStage() const { return failureStageIndex(result_); }
 
 QString PipelineInspector::stageText(int stage) const {
     const auto answer = result_.payload().asJsonObject();

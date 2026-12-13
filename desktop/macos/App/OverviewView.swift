@@ -8,70 +8,177 @@ struct OverviewView: View {
   @Environment(\.locale) private var locale
   let store: StoreOf<Dashboard>
 
+  private var readiness: Components.Schemas.AnswerReadiness? {
+    guard store.connection == .ready else { return nil }
+    return store.answers.currentReadiness
+  }
+
+  private var checking: Bool {
+    store.connection == .connecting
+      || (store.connection == .ready && readiness == nil && !store.answers.readinessUnavailable)
+  }
+
   var body: some View {
-    Group {
-      if store.connection == .connecting {
-        VStack(spacing: 20) {
-          WorkspaceColumn { header }
-          LoadingStateView("Connecting to the local backend")
-        }
-      } else {
-        overview
+    WorkspacePage {
+      HStack(spacing: 12) {
+        WorkspaceHeading(title: "Overview")
+        Spacer(minLength: 8)
+        primaryAction
+          .buttonStyle(.borderedProminent)
+          .fixedSize()
+      }
+      status
+      if let repositories = readiness?.searchableRepositories, !repositories.isEmpty {
+        searchableBranches(repositories)
+      }
+      if store.connection == .ready, let status = store.snapshot?.status {
+        localStatus(status)
       }
     }
     .labeledContentStyle(WorkspaceRowStyle())
     .task(id: store.connection == .ready) {
       if store.connection == .ready { await store.send(.observeOverview).finish() }
     }
-  }
-
-  private var header: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 16) {
-      WorkspaceHeading(title: "Overview")
-      Button("Ask a question", systemImage: "bubble.left") {
-        store.send(.destinationChanged(.answers))
+    .task(id: store.connection == .ready) {
+      guard store.connection == .ready else { return }
+      while !Task.isCancelled {
+        await store.send(.answers(.readOverviewReadiness)).finish()
+        do {
+          try await Task.sleep(
+            for: .seconds(store.answers.currentReadiness?.canAsk == true ? 8 : 2))
+        } catch { return }
       }
-      .buttonStyle(.borderedProminent)
-      .disabled(store.connection != .ready)
     }
   }
 
-  private var overview: some View {
-    WorkspacePage {
-      header
-      switch store.connection {
-      case .connecting: EmptyView()
-      case .ready:
-        if let status = store.snapshot?.status {
-          corpus(status)
-          serviceDetails(status)
+  @ViewBuilder private var primaryAction: some View {
+    switch store.connection {
+    case .connecting, .ready:
+      if store.answers.readinessUnavailable && store.connection == .ready {
+        Button("Retry") { store.send(.answers(.readOverviewReadiness)) }
+      } else {
+        Button(resumeTitle) {
+          store.send(.resumeOverview)
         }
-      case .dataDirectoryInUse, .unavailable:
-        WorkspaceGroup(title: "Local service") {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-              Image(systemName: "exclamationmark.circle")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-              Text(
-                store.connection == .dataDirectoryInUse
-                  ? "Context Fabricator is already open" : "Backend unavailable"
-              ).accessibilityIdentifier("backend-unavailable")
-            }
-            .font(.headline)
-            if let message = store.connection.failureMessage {
-              Text(locale.localizedKey(message)).foregroundStyle(.secondary)
-            }
-            HStack {
-              if store.connection == .dataDirectoryInUse, let app = otherInstance {
-                Button("Show Running App", systemImage: "arrow.up.forward.app") {
-                  _ = app.activate()
-                }
-                .buttonStyle(.borderedProminent)
-              }
-              restart
-            }
+        .disabled(readiness == nil)
+        .accessibilityIdentifier("overview-resume-answers")
+      }
+    case .dataDirectoryInUse:
+      if let app = otherInstance {
+        Button("Show Running App") { _ = app.activate() }
+      } else {
+        restart
+      }
+    case .unavailable:
+      restart
+    }
+  }
+
+  private var resumeTitle: LocalizedStringKey {
+    readiness?.canAsk == true ? "Ask a question" : "Continue in Answers"
+  }
+
+  private var status: some View {
+    GroupBox {
+      HStack(alignment: .center, spacing: 14) {
+        Group {
+          if checking || readiness?.waiting == true && readiness?.downloadProgress == nil {
+            ProgressView().controlSize(.small)
+          } else {
+            Image(
+              systemName: readiness?.canAsk == true
+                ? "checkmark.circle.fill" : "exclamationmark.circle"
+            )
+            .foregroundStyle(readiness?.canAsk == true ? Color.green : Color.orange)
+            .font(.title2)
           }
+        }
+        .frame(width: 28)
+        .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 6) {
+          title
+            .font(.headline)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(
+              store.connection.failureMessage == nil
+                ? "overview-answer-status" : "backend-unavailable")
+          if let repository = readiness?.repository {
+            Text(verbatim: "\(repository.name) · \(repository.branch)")
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          if let count = readiness?.filesStaged {
+            Text("Files collected: \(count)").foregroundStyle(.secondary)
+          }
+          if let detail = readiness?.detail ?? store.connection.failureMessage {
+            Text(locale.localizedKey(detail)).foregroundStyle(.secondary)
+          }
+          if let progress = readiness?.downloadProgress {
+            ProgressView(value: progress)
+              .accessibilityLabel("Download progress")
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(10)
+    }
+  }
+
+  private var title: Text {
+    switch store.connection {
+    case .connecting: Text("Connecting to the local backend")
+    case .dataDirectoryInUse: Text("Context Fabricator is already open")
+    case .unavailable: Text("Backend unavailable")
+    case .ready:
+      if let readiness {
+        readiness.canAsk
+          ? Text("Ready to answer") : Text(verbatim: locale.localizedKey(readiness.message ?? ""))
+      } else {
+        store.answers.readinessUnavailable
+          ? Text("Couldn’t check answer readiness.") : Text("Checking answer readiness…")
+      }
+    }
+  }
+
+  private func searchableBranches(_ repositories: [Components.Schemas.AnswerReadinessRepository])
+    -> some View
+  {
+    WorkspaceGroup(title: "Searchable branches") {
+      VStack(spacing: 8) {
+        ForEach(Array(repositories.enumerated()), id: \.element.id) { index, repository in
+          if index > 0 { Divider() }
+          HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+            Text(verbatim: repository.name).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            Text(verbatim: repository.branch)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          .accessibilityElement(children: .combine)
+          .accessibilityIdentifier("overview-branch-\(repository.id)")
+        }
+      }
+    }
+  }
+
+  private func localStatus(_ status: Components.Schemas.Status) -> some View {
+    WorkspaceGroup(title: "Local corpus") {
+      VStack(spacing: 8) {
+        LabeledContent("Searchable documents", value: status.indexedDocuments.formatted())
+          .accessibilityIdentifier("searchable-documents")
+        if let collected = status.collectedDocuments {
+          Divider()
+          LabeledContent("Collected documents", value: collected.formatted())
+            .accessibilityIdentifier("collected-documents")
+        }
+        Divider()
+        LabeledContent("Local backend") {
+          Label("Connected", systemImage: "checkmark.circle")
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("backend-ready")
         }
       }
     }
@@ -84,109 +191,7 @@ struct OverviewView: View {
     }
   }
 
-  private func corpus(_ status: Components.Schemas.Status) -> some View {
-    WorkspaceGroup(title: "Corpus") {
-      VStack(spacing: 8) {
-        corpusRow(
-          "Searchable documents", value: status.indexedDocuments, icon: "doc.text.magnifyingglass"
-        )
-        .accessibilityIdentifier("searchable-documents")
-        if let collected = status.collectedDocuments {
-          Divider()
-          corpusRow("Collected documents", value: collected, icon: "tray.full")
-            .accessibilityIdentifier("collected-documents")
-        }
-        Divider()
-        corpusRow("Connected sources", value: status.connectedSources, icon: "link")
-      }
-    }
-  }
-
-  private func corpusRow(_ title: LocalizedStringKey, value: Int, icon: String) -> some View {
-    LabeledContent {
-      Text(value.formatted()).monospacedDigit()
-    } label: {
-      Label {
-        Text(title)
-      } icon: {
-        Image(systemName: icon).frame(width: 16)
-      }
-    }
-    .accessibilityElement(children: .combine)
-  }
-
-  private func serviceDetails(_ status: Components.Schemas.Status) -> some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(alignment: .top, spacing: 16) {
-        localService(status).frame(minWidth: 280)
-        outboundTraffic(status).frame(minWidth: 224)
-      }
-      VStack(alignment: .leading, spacing: 20) {
-        localService(status)
-        outboundTraffic(status)
-      }
-    }
-  }
-
-  private func localService(_ status: Components.Schemas.Status) -> some View {
-    WorkspaceGroup(title: "Local service") {
-      VStack(spacing: 8) {
-        LabeledContent("Backend") {
-          Label("Ready", systemImage: "checkmark.circle.fill")
-            .foregroundStyle(.green)
-            .accessibilityIdentifier("backend-ready")
-        }
-        Divider()
-        if let retrieval = status.retrieval {
-          LabeledContent(
-            "Embedding index",
-            value: retrieval.state == .notConfigured
-              ? "—" : locale.localized("\(retrieval.indexed) / \(retrieval.total) passages")
-          )
-          .accessibilityIdentifier("embedding-index-progress")
-          Divider()
-          LabeledContent("Embedding state", value: embeddingState(retrieval.state))
-            .accessibilityIdentifier("embedding-index-state")
-        } else {
-          LabeledContent("Local inference", value: "Awaiting configuration")
-        }
-        Divider()
-        HStack {
-          Spacer()
-          restart
-        }
-      }
-    }
-  }
-
-  private func embeddingState(_ state: Components.Schemas.RetrievalProgress.statePayload) -> String
-  {
-    switch state {
-    case .ready: locale.localized("Ready")
-    case .incomplete: locale.localized("Indexing")
-    case .notConfigured: locale.localized("Not configured")
-    case .disabled: locale.localized("Off")
-    }
-  }
-
-  private func outboundTraffic(_ status: Components.Schemas.Status) -> some View {
-    WorkspaceGroup(title: "Outbound traffic") {
-      VStack(spacing: 8) {
-        LabeledContent("Outbound attempts", value: status.outboundAttempts.formatted())
-        if let pending = status.outboundPending {
-          Divider()
-          LabeledContent("Pending outcomes", value: pending.formatted())
-        }
-        if let uncertain = status.outboundUncertain {
-          Divider()
-          LabeledContent("Uncertain outcomes", value: uncertain.formatted())
-        }
-      }
-      .monospacedDigit()
-    }
-  }
-
   private var restart: some View {
-    Button("Restart backend", systemImage: "arrow.clockwise") { store.send(.restart) }
+    Button("Restart backend") { store.send(.restart) }
   }
 }

@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::domain::github::{
     Access, ConfiguredRepository, Discovery, Error, MAX_REQUESTS_PER_MINUTE, Repository,
@@ -10,12 +10,12 @@ use crate::domain::github::{
 };
 
 use super::credentials::{CredentialError, CredentialStore};
-use super::telemetry::{Observation, Observer, TraceContext, TraceLink, TraceOrigin};
-use crate::domain::github::current::{Due, Published};
+use super::telemetry::{Observation, TraceContext};
 use current::Collector;
 
 pub mod actions;
 pub mod branches;
+mod credentials;
 pub mod current;
 pub mod graph;
 pub mod history;
@@ -164,8 +164,6 @@ pub struct GitHub {
 
 // Credential operations are synchronous. Serialize them across GitHub instances so a
 // sweep cannot delete a staged reference while another authorization is saving it.
-static CREDENTIAL_OPERATIONS: Mutex<()> = Mutex::new(());
-
 impl GitHub {
     /// # Errors
     /// Returns an error when GitHub cannot supply the public runs for this revision.
@@ -261,17 +259,6 @@ impl GitHub {
         self.store.set_storage_budget(revision, limit_gb)
     }
 
-    #[must_use]
-    pub fn with_current_code(
-        mut self,
-        source: Arc<dyn current::Source>,
-        store: Arc<dyn current::Store>,
-        now: impl Fn() -> i64 + Send + Sync + 'static,
-    ) -> Self {
-        self.current_code = Some(Collector::new(source, store, now));
-        self
-    }
-
     /// Reads an already published graph without contacting GitHub.
     /// # Errors
     /// Rejects invalid selectors, unknown repositories and unavailable storage.
@@ -282,285 +269,16 @@ impl GitHub {
         self.store.graph(id, query)
     }
 
-    #[must_use]
-    pub fn with_actions(
-        mut self,
-        source: Arc<dyn actions::Source>,
-        store: Arc<dyn actions::Store>,
-        now: impl Fn() -> i64 + Send + Sync + 'static,
-    ) -> Self {
-        self.actions = Some(actions::Collector::new(source, store, now));
-        self
-    }
-
-    /// # Errors
-    /// Rejects invalid IDs or unavailable storage.
-    pub fn actions_state(&self, id: i64) -> Result<crate::domain::github::actions::State, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.actions.as_ref().ok_or(Error::Storage)?.state(id)
-    }
-
-    /// # Errors
-    /// Rejects invalid, unauthorized, stale, or unavailable Actions refreshes.
-    pub async fn refresh_actions(
-        &self,
-        id: i64,
-        trace: Option<TraceOrigin<'_>>,
-    ) -> Result<crate::domain::github::actions::Snapshot, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.actions
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .refresh(
-                id,
-                None,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                trace,
-                |reference| self.store.expire(reference),
-            )
-            .await
-    }
-
-    #[must_use]
-    pub fn with_history(
-        mut self,
-        source: Arc<dyn history::Source>,
-        store: Arc<dyn history::Store>,
-        now: impl Fn() -> i64 + Send + Sync + 'static,
-    ) -> Self {
-        self.history = Some(history::Collector::new(source, store, now));
-        self
-    }
-
-    /// # Errors
-    /// Returns an error if Actions scheduling state is unavailable.
-    pub fn next_actions(&self) -> Result<Option<crate::domain::github::actions::Due>, Error> {
-        if self.credentials.is_none() {
-            return Ok(None);
-        }
-        self.actions
-            .as_ref()
-            .map_or(Ok(None), actions::Collector::next)
-    }
-
-    /// # Errors
-    /// Returns an error if the selected schedule changed or collection fails.
-    pub async fn run_actions(
-        &self,
-        due: &crate::domain::github::actions::Due,
-        observer: Option<&dyn Observer>,
-    ) -> Result<(), Error> {
-        self.actions
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .refresh(
-                due.repository_id,
-                Some(due),
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                observer.map(|observer| TraceOrigin {
-                    observer,
-                    parent: None,
-                }),
-                |reference| self.store.expire(reference),
-            )
-            .await
-            .map(|_| ())
-    }
-
-    /// # Errors
-    /// Rejects invalid, unconfigured, or unavailable history.
-    pub fn history_state(&self, id: i64) -> Result<crate::domain::github::history::State, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.history.as_ref().ok_or(Error::Storage)?.state(id)
-    }
-
-    /// # Errors
-    /// Rejects invalid, unauthorized, stale, or unavailable history refreshes.
-    pub async fn refresh_history(
-        &self,
-        id: i64,
-        trace: Option<TraceOrigin<'_>>,
-    ) -> Result<history::Refresh, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.history
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .refresh(
-                id,
-                None,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                trace,
-                |reference| self.store.expire(reference),
-            )
-            .await
-    }
-
-    /// Read a bounded comparison selected from the active history lineage.
-    /// # Errors
-    /// Rejects invalid, stale, unauthorized, or unavailable comparisons.
-    pub async fn history_comparison(
-        &self,
-        id: i64,
-        child: &str,
-        trace: Option<TraceContext<'_>>,
-    ) -> Result<crate::domain::github::history::comparison::Comparison, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.history
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .comparison(
-                id,
-                child,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                trace,
-                |reference| self.store.expire(reference),
-            )
-            .await
-    }
-
-    /// Read durable evidence only when its child and parent remain in the active lineage.
-    /// # Errors
-    /// Rejects invalid selections or unavailable storage.
-    pub fn history_evidence(
-        &self,
-        id: i64,
-        child: &str,
-    ) -> Result<Option<crate::domain::github::history::HistoryEvidence>, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.history
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .evidence(id, child)
-    }
-
-    /// Materialize a selected comparison as immutable, versioned paired evidence.
-    /// # Errors
-    /// Rejects invalid, stale, unauthorized, unavailable, or conflicting publication.
-    pub async fn materialize_history(
-        &self,
-        id: i64,
-        child: &str,
-        trace: Option<TraceContext<'_>>,
-    ) -> Result<crate::domain::github::history::HistoryEvidence, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.history
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .materialize(
-                id,
-                child,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                trace,
-                |reference| self.store.expire(reference),
-            )
-            .await
-    }
-
-    /// # Errors
-    /// Returns a typed configuration, provider or publication error.
-    pub async fn refresh_current_code(
-        &self,
-        id: i64,
-        observer: Option<&dyn Observer>,
-        trigger: Option<TraceLink>,
-    ) -> Result<current::Refresh, Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.current_code
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .refresh(
-                id,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                &*self.provider,
-                observer,
-                trigger,
-            )
-            .await
-    }
-
-    /// # Errors
-    /// Rejects an unavailable or unverified collection.
-    pub fn queue_current_code(
-        &self,
-        id: i64,
-        trigger: Option<TraceLink>,
-    ) -> Result<(Snapshot, Option<TraceLink>), Error> {
-        if id <= 0 {
-            return Err(Error::InvalidSelection);
-        }
-        self.credentials.as_ref().ok_or(Error::Credentials)?;
-        let origin = self
-            .current_code
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .queue(id, trigger)?;
-        Ok((self.snapshot()?, origin))
-    }
-
-    /// # Errors
-    /// Returns an error if the schedule cannot be read.
-    pub fn next_current_code(&self) -> Result<Option<Due>, Error> {
-        if self.credentials.is_none() {
-            return Ok(None);
-        }
-        self.current_code.as_ref().ok_or(Error::Storage)?.next()
-    }
-
-    pub async fn wait_for_current_code_change(&self) {
-        if let Some(collector) = &self.current_code {
-            collector.wait_for_change().await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    }
-
-    /// # Errors
-    /// Returns a typed error for stale authority or a failed collection attempt.
-    pub async fn run_current_code(
-        &self,
-        due: &Due,
-        observer: Option<&dyn Observer>,
-    ) -> Result<Published, Error> {
-        self.current_code
-            .as_ref()
-            .ok_or(Error::Storage)?
-            .run_due(
-                due,
-                self.credentials.as_deref().ok_or(Error::Credentials)?,
-                &*self.provider,
-                observer,
-            )
-            .await
-    }
-
-    fn collection_changed(&self) {
-        if let Some(collector) = &self.current_code {
-            collector.changed();
-        }
-    }
-
     /// # Errors
     /// Returns an error if local GitHub state is unavailable.
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
-        let mut state = self.store.snapshot()?;
+        let mut state = self.local_snapshot()?;
         state.traffic = self.provider.traffic()?;
         Ok(state)
+    }
+
+    pub(crate) fn local_snapshot(&self) -> Result<Snapshot, Error> {
+        self.store.snapshot()
     }
 
     /// # Errors
@@ -572,112 +290,6 @@ impl GitHub {
         self.store.set_rate(revision, requests_per_minute)?;
         self.collection_changed();
         self.snapshot()
-    }
-
-    /// # Errors
-    /// Returns an error if GitHub cannot validate the token or the credential cannot be stored.
-    pub async fn authorize(&self, revision: u32, token: &str) -> Result<Snapshot, Error> {
-        if token.len() > 512 {
-            return Err(Error::InvalidToken);
-        }
-        let token = token.trim();
-        let fine_grained = token.strip_prefix("github_pat_");
-        let suffix = fine_grained
-            .or_else(|| token.strip_prefix("ghp_"))
-            .ok_or(Error::InvalidToken)?;
-        if suffix.is_empty()
-            || !suffix.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || (fine_grained.is_some() && byte == b'_')
-            })
-        {
-            return Err(Error::InvalidToken);
-        }
-        let keychain = self.credentials.as_deref().ok_or(Error::Credentials)?;
-        self.at_revision(revision)?;
-        let login = self
-            .provider
-            .verify(token.as_bytes())
-            .await
-            .map_err(|error| {
-                if error == Error::Reconnect {
-                    Error::InvalidToken
-                } else {
-                    error
-                }
-            })?;
-
-        let _guard = CREDENTIAL_OPERATIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.sweep_credentials();
-        let reference = (self.create_reference)()?;
-        if let Err(error) = self.store.stage_credential(&reference) {
-            cleanup_warning();
-            return Err(error);
-        }
-        if keychain.save(&reference, token.as_bytes()).is_err() {
-            self.sweep_credentials();
-            return Err(Error::Credentials);
-        }
-        if let Err(error) = self.store.bind(revision, Some((&reference, &login))) {
-            if error == Error::Storage {
-                cleanup_warning();
-            }
-            self.sweep_credentials();
-            return Err(error);
-        }
-        self.collection_changed();
-        self.sweep_credentials();
-        self.snapshot()
-    }
-
-    /// # Errors
-    /// Returns an error if the revision is stale or the stored binding cannot be removed.
-    pub fn disconnect(&self, revision: u32) -> Result<Snapshot, Error> {
-        let _guard = CREDENTIAL_OPERATIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.sweep_credentials();
-        let binding = self.at_revision(revision)?;
-        if binding.reference.is_some() {
-            if let Err(error) = self.store.bind(revision, None) {
-                if error == Error::Storage {
-                    cleanup_warning();
-                }
-                return Err(error);
-            }
-            self.collection_changed();
-            self.sweep_credentials();
-        }
-        self.snapshot()
-    }
-
-    /// Retry durable credential cleanup during startup or after an interrupted operation.
-    pub fn retry_credential_cleanup(&self) {
-        let _guard = CREDENTIAL_OPERATIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.sweep_credentials();
-    }
-
-    fn sweep_credentials(&self) {
-        let Ok(references) = self.store.pending_credentials() else {
-            cleanup_warning();
-            return;
-        };
-        let Some(keychain) = self.credentials.as_deref() else {
-            if !references.is_empty() {
-                cleanup_warning();
-            }
-            return;
-        };
-        for reference in references {
-            if remove_secret(keychain, &reference)
-                && self.store.forget_credential(&reference).is_err()
-            {
-                cleanup_warning();
-            }
-        }
     }
 
     /// # Errors
@@ -832,53 +444,4 @@ impl GitHub {
         self.collection_changed();
         self.snapshot()
     }
-
-    fn at_revision(&self, revision: u32) -> Result<Binding, Error> {
-        let binding = self.store.binding()?;
-        if binding.revision != revision {
-            return Err(Error::Conflict);
-        }
-        Ok(binding)
-    }
-
-    fn secret(&self, binding: Binding) -> Result<(String, Vec<u8>), Error> {
-        let reference = binding
-            .reference
-            .filter(|_| !binding.reconnect)
-            .ok_or(Error::Reconnect)?;
-        let keychain = self.credentials.as_deref().ok_or(Error::Credentials)?;
-        match keychain.read(&reference) {
-            Ok(secret) => Ok((reference, secret)),
-            Err(CredentialError::Missing) => {
-                self.store.expire(&reference)?;
-                Err(Error::Reconnect)
-            }
-            Err(_) => Err(Error::Credentials),
-        }
-    }
-
-    fn observe<T>(&self, reference: &str, result: Result<T, Error>) -> Result<T, Error> {
-        if matches!(result, Err(Error::Reconnect)) {
-            self.store.expire(reference)?;
-        }
-        result
-    }
-}
-
-fn remove_secret(keychain: &dyn CredentialStore, reference: &str) -> bool {
-    let removed = matches!(
-        keychain.delete(reference),
-        Ok(()) | Err(CredentialError::Missing)
-    );
-    if !removed {
-        cleanup_warning();
-    }
-    removed
-}
-
-fn cleanup_warning() {
-    tracing::warn!(
-        code = "github_keychain_cleanup",
-        "A superseded GitHub credential could not be removed"
-    );
 }

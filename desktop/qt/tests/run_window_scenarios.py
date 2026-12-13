@@ -22,18 +22,25 @@ MODEL_FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 PIPELINE_SHOTS = (
     "00-overview-startup.png", "20-pipeline-retrieval.png", "21-pipeline-model-input.png",
     "22-pipeline-benchmarks.png", "23-pipeline-actions.png", "24-pipeline-results.png",
-    "25-pipeline-loading.png", "26-pipeline-sources-compact-fr.png",
+    "25-pipeline-loading.png", "26-pipeline-sources-compact-fr.png", "27-pipeline-search-scope.png",
+    "28-pipeline-toolbar.png", "29-pipeline-questions-filtered.png",
+    "30-pipeline-bundled-runs-fr.png", "31-pipeline-bundled-runs-compact-fr.png",
+    "32-pipeline-stopped.png", "38-benchmark-filtered-verification.png",
+    "39-benchmark-verification-stage.png",
 )
 EXPECTED_SHOTS = (
     "00-overview-startup.png", "00b-overview-ready.png",
     "01-latest.png", "02-exact-trace.png", "03-pending.png", "04-abstained-and-history.png",
     "05-compact-fr-dark.png", "06-compact-fr-trace.png",
     "07-settings-wide.png", "08-settings-language.png", "09-settings-compact-fr-dark.png",
-    "09b-model-library.png", "09c-model-library-wide.png",
+    "09b-model-library.png", "09c-model-library-wide.png", "09d-model-setup-semantic-search.png",
     "10-connectors.png", "11-github-disconnected.png", "12-github-account.png",
     "13-github-picker.png", "14-github-url-entry.png", "15-github-filtered.png",
     "16-github-metadata-compact.png", "17-github-filtered-compact.png",
     "18-answers.png", "18b-answers-wide.png", "19-answer-history.png", *PIPELINE_SHOTS[1:],
+    "32-diagnostics-usage-empty.png", "33-model-library-empty.png",
+    "34-github-settings-sources.png", "35-github-settings-actions.png",
+    "36-answers-loading.png", "37-github-settings-compact-fr.png",
 )
 
 

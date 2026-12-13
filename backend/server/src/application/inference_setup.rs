@@ -24,6 +24,7 @@ mod intent;
 mod plan;
 mod resume;
 
+pub(crate) use embedding_selection::valid_selection_profile;
 pub use embedding_selection::{EmbeddingModels, EmbeddingSelectionError, embedding_models};
 pub use intent::{SetupAsset, SetupIntent, SetupLease, SetupRun};
 

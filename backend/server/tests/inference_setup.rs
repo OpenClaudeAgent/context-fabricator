@@ -254,7 +254,20 @@ fn setup_catalog() -> Vec<Artifact> {
         remote_file: Some("fixture-Q8_0.gguf".into()),
         ..artifact.clone()
     };
-    vec![artifact, embedding, alternate_embedding, imported]
+    let alternate = Artifact {
+        file: ALTERNATE_FILE.into(),
+        profile: ALTERNATE_PROFILE.into(),
+        sha256: ALTERNATE_SHA256.into(),
+        label: Some("Tiny alternative answer model".into()),
+        ..artifact.clone()
+    };
+    vec![
+        artifact,
+        alternate,
+        embedding,
+        alternate_embedding,
+        imported,
+    ]
 }
 
 impl Session {
@@ -1167,6 +1180,31 @@ async fn removing_reviewed_partial_during_runtime_download_requires_fresh_estima
     assert_eq!(transfers.weights.load(Ordering::SeqCst), 0);
     assert!(!directory.join(GENERATION_FILE).exists());
     assert_eq!(session.store.load().map_err(|_| "selection")?, prior);
+    session.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn setup_defaults_to_installed_alternative_when_recommended_weights_are_missing() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("inference");
+    std::fs::create_dir(&directory)?;
+    std::fs::write(directory.join(ALTERNATE_FILE), b"tiny")?;
+    let transfers = Arc::new(Transfers::default());
+    let session = Session::with_worker(root.path(), &transfers, true)?;
+    let (status, plan) = session
+        .request(
+            PLAN,
+            Some(json!({"embedding":false,"runtimeSource":"localArchive"})),
+            true,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(plan["selection"]["answerProfile"], ALTERNATE_PROFILE);
+    assert_eq!(plan["answerInstalled"], true);
+    assert_eq!(plan["maximumTransferBytes"], 0);
+    assert_eq!(transfers.weights.load(Ordering::SeqCst), 0);
     session.stop().await;
     Ok(())
 }

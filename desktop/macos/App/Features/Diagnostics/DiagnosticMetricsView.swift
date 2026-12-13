@@ -5,6 +5,7 @@ import SwiftUI
 struct DiagnosticMetricsView: View {
   @Environment(\.locale) private var locale
   let snapshot: Components.Schemas.TelemetrySnapshot?
+  var status: Components.Schemas.Status?
   let query: String
 
   var body: some View {
@@ -13,6 +14,23 @@ struct DiagnosticMetricsView: View {
       $0.matches(filter, in: locale)
     }
     VStack(alignment: .leading, spacing: 12) {
+      if let status {
+        WorkspaceGroup(title: "Outbound traffic") {
+          VStack(spacing: 8) {
+            LabeledContent("Outbound attempts", value: status.outboundAttempts.formatted())
+            if let pending = status.outboundPending {
+              Divider()
+              LabeledContent("Pending outcomes", value: pending.formatted())
+            }
+            if let uncertain = status.outboundUncertain {
+              Divider()
+              LabeledContent("Uncertain outcomes", value: uncertain.formatted())
+            }
+          }
+          .labeledContentStyle(WorkspaceRowStyle())
+          .monospacedDigit()
+        }
+      }
       VStack(alignment: .leading, spacing: 4) {
         Text("Latest Operation Counts").font(.headline).accessibilityAddTraits(.isHeader)
         Text(

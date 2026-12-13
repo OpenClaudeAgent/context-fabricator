@@ -283,6 +283,15 @@ fn maintenance_commands_use_explicit_index_and_model_routes() -> Result<(), Box<
     )
 }
 
+const INSPECT_ANSWER: &[&str] = &[
+    "ask",
+    "rate limit",
+    "--evidence-review",
+    "on",
+    "--inspect-pipeline",
+    "on",
+];
+
 #[test]
 fn cli_uses_the_shared_authenticated_loopback_routes() -> Result<(), Box<dyn Error>> {
     const REQUEST: &str = "a35cf9bc-1b6c-492f-9b14-fd8e3a2a991b";
@@ -318,12 +327,7 @@ fn cli_uses_the_shared_authenticated_loopback_routes() -> Result<(), Box<dyn Err
         ),
         (&["retrieval"][..], "/v1/retrieval", "200 OK", true),
         (&["ask", "rate limit"][..], "/v1/answers", "200 OK", true),
-        (
-            &["ask", "rate limit"][..],
-            "/v1/answers",
-            "503 Service Unavailable",
-            false,
-        ),
+        (INSPECT_ANSWER, "/v1/answers", "200 OK", true),
         (
             &["ask", "rate limit", "--request-id", REQUEST][..],
             "/v1/answers",
@@ -376,11 +380,25 @@ fn cli_uses_the_shared_authenticated_loopback_routes() -> Result<(), Box<dyn Err
             "200 OK",
             true,
         ),
-        (&["status"][..], "/v1/status", "401 Unauthorized", false),
-        (&["status"][..], "/v1/status", "302 Found", false),
     ] {
         assert_route(directory.path(), args, route, response, success)?;
     }
+    Ok(())
+}
+
+#[test]
+fn cli_rejects_http_errors_and_redirects() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    for status in ["401 Unauthorized", "302 Found"] {
+        assert_route(directory.path(), &["status"], "/v1/status", status, false)?;
+    }
+    assert_route(
+        directory.path(),
+        &["ask", "rate limit"],
+        "/v1/answers",
+        "503 Service Unavailable",
+        false,
+    )?;
     Ok(())
 }
 
@@ -451,6 +469,112 @@ fn ask_sends_the_selected_history_commit_or_actions_attempt() -> Result<(), Box<
     )
 }
 
+#[test]
+fn benchmark_preparation_follows_only_the_started_operation() -> Result<(), Box<dyn Error>> {
+    const ID: &str = "b7977eb0-a6b0-4fd0-9a18-b8e6eadaacfe";
+    const OTHER_ID: &str = "ca96339a-bae1-401a-811c-af9f3f8c09b9";
+    const ROUTE: &str = "/v1/benchmarks/corpus/preparations";
+    let directory = tempfile::tempdir()?;
+    let args = ["benchmark", "prepare", "example/project", CHILD];
+    let progress = json!({
+        "state":"incomplete", "dimensions":1024, "indexed":2, "total":4
+    });
+    for (status, expected_error) in [
+        (json!({"id":ID,"state":"ready","canUseBm25":true}), None),
+        (
+            json!({"id":ID,"state":"failed","canUseBm25":true,
+                "problem":{"code":"embedding_index_disabled","message":"Index disabled."}}),
+            Some("Index disabled. [embedding_index_disabled] BM25 is available."),
+        ),
+        (
+            json!({"id":OTHER_ID,"state":"ready","canUseBm25":true}),
+            Some("the local backend returned an unexpected response"),
+        ),
+    ] {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = json!({"apiVersion":1,"url":format!("http://{}",server.local_addr()?),"token":"fixture"});
+        std::fs::write(directory.path().join("endpoint.json"), endpoint.to_string())?;
+        let body = json!({"id":ID,"state":"preparing","progress":progress,"canUseBm25":true});
+        let (result, output) = std::thread::scope(|scope| {
+            let client = scope.spawn(|| run(directory.path(), &args));
+            let result = respond(
+                &server,
+                &args,
+                ROUTE,
+                "202 Accepted",
+                Some(&body.to_string()),
+            )
+            .and_then(|()| {
+                respond(
+                    &server,
+                    &["status"],
+                    &format!("{ROUTE}/{ID}"),
+                    "200 OK",
+                    Some(&status.to_string()),
+                )
+            });
+            drop(server);
+            (result, client.join())
+        });
+        result?;
+        let output = output.map_err(|_| std::io::Error::other("CLI fixture thread panicked"))??;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(stderr.contains("2/4 passages indexed"));
+        if let Some(expected) = expected_error {
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            assert!(stderr.contains(expected), "{stderr}");
+        } else {
+            assert!(output.status.success(), "{stderr}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+                status
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn benchmark_cancellation_reports_only_the_requested_operation() -> Result<(), Box<dyn Error>> {
+    const ID: &str = "b7977eb0-a6b0-4fd0-9a18-b8e6eadaacfe";
+    const OTHER_ID: &str = "ca96339a-bae1-401a-811c-af9f3f8c09b9";
+    let directory = tempfile::tempdir()?;
+    let args = ["benchmark", "cancel", ID];
+    for returned in [ID, OTHER_ID] {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = json!({"apiVersion":1,"url":format!("http://{}",server.local_addr()?),"token":"fixture"});
+        std::fs::write(directory.path().join("endpoint.json"), endpoint.to_string())?;
+        let status = json!({"id":returned,"state":"cancelling","canUseBm25":true});
+        let (result, output) = std::thread::scope(|scope| {
+            let client = scope.spawn(|| run(directory.path(), &args));
+            let result = respond(
+                &server,
+                &args,
+                &format!("/v1/benchmarks/corpus/preparations/{ID}"),
+                "200 OK",
+                Some(&status.to_string()),
+            );
+            drop(server);
+            (result, client.join())
+        });
+        result?;
+        let output = output.map_err(|_| std::io::Error::other("CLI fixture thread panicked"))??;
+        if returned == ID {
+            assert!(output.status.success());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+                status
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.stdout, [] as [u8; 0]);
+            assert!(String::from_utf8(output.stderr)?.contains("unexpected response"));
+        }
+    }
+    Ok(())
+}
+
 fn assert_route(
     directory: &Path,
     args: &[&str],
@@ -470,7 +594,7 @@ fn assert_route(
         .args(args)
         .spawn()?;
     let command = args.strip_prefix(&["--trace"]).unwrap_or(args);
-    let result = respond(&server, command, route, response);
+    let result = respond(&server, command, route, response, None);
     if result.is_err() {
         let _ = child.kill();
     }
@@ -526,8 +650,14 @@ fn trace_flag_correlates_success_and_rejection_without_changing_stdout()
     )
 }
 
-fn request_method(verb: Option<&str>) -> &'static str {
-    match verb {
+fn request_method(args: &[&str]) -> &'static str {
+    if matches!(args, ["benchmark", "prepare", ..]) {
+        return "POST";
+    }
+    if matches!(args, ["benchmark", "cancel", ..]) {
+        return "DELETE";
+    }
+    match args.first().copied() {
         Some(
             "ask" | "install-model" | "pause-model" | "resume-model" | "install-runtime"
             | "download-runtime" | "setup-plan" | "setup-start" | "setup-archive",
@@ -549,6 +679,7 @@ fn respond(
     args: &[&str],
     route: &str,
     response: &str,
+    body_override: Option<&str>,
 ) -> std::io::Result<()> {
     server.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -569,7 +700,7 @@ fn respond(
     let mut reader = BufReader::new(&incoming);
     let mut first_line = String::new();
     reader.read_line(&mut first_line)?;
-    let method = request_method(args.first().copied());
+    let method = request_method(args);
     assert_eq!(first_line.trim_end(), format!("{method} {route} HTTP/1.1"));
     let mut authorized = false;
     let mut length = 0usize;
@@ -591,6 +722,7 @@ fn respond(
         let mut payload = vec![0; length];
         reader.read_exact(&mut payload)?;
         let expected = match args[0] {
+            "benchmark" => json!({"repository":args[2],"revision":args[3]}),
             "use-model" | "install-model" => json!({"profile":args[1]}),
             "install-runtime" => json!({"archivePath":std::path::absolute(args[1])?}),
             "setup-plan" => {
@@ -608,6 +740,9 @@ fn respond(
             "enable-embedding-index" => json!({"enabled":true}),
             "disable-embedding-index" => json!({"enabled":false}),
             "delete-model" => json!({"identity":args[2]}),
+            "ask" if args.contains(&"--evidence-review") => {
+                json!({"query":"rate limit","reviewEvidence":true,"inspectPipeline":true})
+            }
             "ask" if args[1] == "change" => json!({
                 "query":"change","repositoryId":41,"branch":"main","historyCommit":CHILD
             }),
@@ -638,6 +773,7 @@ fn respond(
     } else {
         r#"{"ready":true}"#
     };
+    let body = body_override.unwrap_or(body);
     write!(
         incoming,
         "HTTP/1.1 {response}\r\nContent-Type: application/json\r\nX-Context-Trace-Id: {TRACE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

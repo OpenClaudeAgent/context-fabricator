@@ -119,6 +119,54 @@ final class AnswersUITests: XCTestCase {
     XCTAssertTrue(traceText(passage).contains("Jetmarker waits 73 ms."))
   }
 
+  func testPipelineQuestionPickerFiltersAndKeepsComposerAligned() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let app = XCUIApplication()
+    defer {
+      app.terminate()
+      try? FileManager.default.removeItem(at: directory)
+    }
+    _ = try launchAnswerFixture(in: app, directory: directory)
+    app.selectWorkspace("answers")
+    app.buttons["open-answer-pipeline"].click()
+
+    let questions = app.buttons["benchmark-questions-for-corpus"]
+    XCTAssertTrue(questions.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    let editor = app.textFields["answer-pipeline-question"]
+    let run = app.buttons["answer-pipeline-run"]
+    let initialRunFrame = run.frame
+    XCTAssertEqual(editor.frame.midY, run.frame.midY, accuracy: 2)
+    XCTAssertEqual(questions.frame.midY, run.frame.midY, accuracy: 2)
+    XCTAssertEqual(app.buttons["answer-pipeline-close"].frame.maxX, run.frame.maxX, accuracy: 2)
+    captureWindow("Native Inspect Pipeline - toolbar", in: app)
+
+    questions.click()
+    let replay = app.buttons["GitHub Replay Questions…"]
+    XCTAssertTrue(replay.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    replay.click()
+    let catalog = app.staticTexts["GitHub Benchmark Catalog"]
+    XCTAssertTrue(catalog.waitForExistence(timeout: 5))
+    app.typeKey(.escape, modifierFlags: [])
+    XCTAssertTrue(catalog.waitForNonExistence(timeout: 5))
+    questions.click()
+    let search = app.textFields["pipeline-question-filter"]
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    search.click()
+    search.typeText("orbitalzebramarker")
+    XCTAssertTrue(
+      app.descendants(matching: .any)
+        .matching(identifier: "pipeline-questions-no-matches").firstMatch.exists)
+    search.typeKey("a", modifierFlags: .command)
+    search.typeText("ArrayNode.remove(-1)")
+    let choice = app.buttons["benchmark-case-ArrayNode.remove(-1)"].firstMatch
+    XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    captureWindow("Native Inspect Pipeline - filtered questions", in: app)
+    choice.click()
+    XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+    XCTAssertTrue((editor.value as? String)?.contains("ArrayNode.remove(-1)") == true)
+    XCTAssertEqual(run.frame, initialRunFrame)
+  }
+
   func testBenchmarkRunnerReplaysRecordedWorkflowWithoutDownloading() throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let app = XCUIApplication()
@@ -129,19 +177,7 @@ final class AnswersUITests: XCTestCase {
     _ = try launchAnswerFixture(in: app, directory: directory)
     app.selectWorkspace("answers")
     app.buttons["open-answer-pipeline"].click()
-    openPipelineSources(in: app)
-    app.buttons["pipeline-manage-sources"].click()
-    let recorded = app.buttons["Recorded Captures"]
-    XCTAssertTrue(recorded.wait(for: \.isHittable, toEqual: true, timeout: 5))
-    recorded.click()
-    let load = app.buttons["Load Recorded Captures"]
-    XCTAssertTrue(load.wait(for: \.isHittable, toEqual: true, timeout: 5))
-    load.click()
-    XCTAssertTrue(load.waitForNonExistence(timeout: 5))
-    let done = app.buttons["pipeline-manage-sources-done"]
-    XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
-    done.click()
-    XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+    loadBundledWorkflow(in: app)
 
     app.buttons["answer-pipeline-benchmarks"].click()
     XCTAssertTrue(
@@ -156,12 +192,51 @@ final class AnswersUITests: XCTestCase {
       NSPredicate(format: "value == %@", "Conclusion: cancelled")
     ).firstMatch
     XCTAssertTrue(answer.exists)
-    inspect.click()
+    // Clicking the element directly makes XCTest scroll the already-visible result pane.
+    let window = app.windows.firstMatch
+    let buttonFrame = inspect.frame
+    XCTAssertTrue(window.frame.contains(buttonFrame))
+    window.coordinate(withNormalizedOffset: .zero)
+      .withOffset(
+        CGVector(
+          dx: buttonFrame.midX - window.frame.minX,
+          dy: buttonFrame.midY - window.frame.minY)
+      )
+      .click()
     XCTAssertTrue(app.buttons["answer-pipeline-stage-retrieval"].isSelected)
     app.buttons["answer-pipeline-stage-embedding"].click()
     XCTAssertTrue(app.staticTexts["Exact workflow attempt"].exists)
     app.buttons["answer-pipeline-stage-verification"].click()
     XCTAssertTrue(answer.exists)
+  }
+
+  private func loadBundledWorkflow(in app: XCUIApplication) {
+    openPipelineSources(in: app)
+    let recorded = app.descendants(matching: .any)
+      .matching(identifier: "pipeline-bundled-actions").firstMatch
+    XCTAssertTrue(recorded.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    recorded.click()
+    let load = app.buttons["pipeline-load-bundled-actions"]
+    XCTAssertTrue(load.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    load.click()
+    XCTAssertTrue(load.waitForNonExistence(timeout: 5))
+    let table = app.outlines["pipeline-workflow-table"]
+    XCTAssertTrue(table.waitForExistence(timeout: 5))
+    let active = table.checkBoxes.firstMatch
+    XCTAssertTrue(active.exists)
+    let done = app.buttons["pipeline-manage-sources-done"]
+    XCTAssertLessThanOrEqual(active.frame.maxX, done.frame.maxX + 10)
+    captureWindow("Native Manage Sources - bundled workflow runs", in: app)
+    app.descendants(matching: .any).matching(identifier: "pipeline-source-tab-scope")
+      .firstMatch.click()
+    let sourceList = app.scrollViews["pipeline-source-list"]
+    XCTAssertTrue(sourceList.waitForExistence(timeout: 5))
+    XCTAssertFalse(sourceList.staticTexts["Recorded Benchmark Actions"].exists)
+    XCTAssertFalse(sourceList.staticTexts["Downloaded Benchmark Actions"].exists)
+    captureWindow("Inspect Pipeline - Search in", in: app)
+    XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    done.click()
+    XCTAssertTrue(done.waitForNonExistence(timeout: 5))
   }
 
   func testPinnedBenchmarkCorpusCanBeReactivatedAfterRestart() async throws {
@@ -184,7 +259,8 @@ final class AnswersUITests: XCTestCase {
       .firstMatch
     _ = try XCTUnwrap(
       ready.waitForExistence(timeout: 5) ? ready : nil, "The selected corpus should be ready.")
-    app.buttons["pipeline-manage-sources"].click()
+    app.descendants(matching: .any).matching(identifier: "pipeline-source-tab-corpora")
+      .firstMatch.click()
     let activations = app.descendants(matching: .any)
       .matching(identifier: "pipeline-active-corpus-fixture/alpha-\(revision)")
     let activation = activations.firstMatch
@@ -279,16 +355,15 @@ final class AnswersUITests: XCTestCase {
 
   private func checkBenchmarkSources(in app: XCUIApplication) throws {
     openPipelineSources(in: app)
-    let manage = app.buttons["pipeline-manage-sources"]
-    _ = try XCTUnwrap(
-      manage.wait(for: \.isEnabled, toEqual: true, timeout: 5) ? manage : nil)
-    manage.click()
+    app.descendants(matching: .any).matching(identifier: "pipeline-source-tab-corpora")
+      .firstMatch.click()
     for repository in ["FasterXML/jackson-databind", "tokio-rs/bytes"] {
       let item = app.staticTexts[repository].firstMatch
       XCTAssertTrue(item.waitForExistence(timeout: 4), "Benchmark corpus \(repository) is missing.")
     }
     let done = app.buttons["pipeline-manage-sources-done"]
     _ = try XCTUnwrap(done.wait(for: \.isHittable, toEqual: true, timeout: 5) ? done : nil)
+    captureWindow("Manage Sources - Benchmark Corpora", in: app)
     done.click()
     XCTAssertTrue(done.waitForNonExistence(timeout: 5))
   }
@@ -297,16 +372,15 @@ final class AnswersUITests: XCTestCase {
     let sources = app.buttons["answer-pipeline-scope"]
     XCTAssertTrue(sources.wait(for: \.isHittable, toEqual: true, timeout: 5))
     sources.click()
-    XCTAssertTrue(
-      app.buttons["pipeline-manage-sources"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    XCTAssertTrue(app.scrollViews["pipeline-source-list"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.popovers.firstMatch.exists)
   }
 
   private func dismissPipelineSources(in app: XCUIApplication) {
-    let manage = app.buttons["pipeline-manage-sources"]
-    if manage.exists {
-      app.typeKey(.escape, modifierFlags: [])
-      XCTAssertTrue(manage.waitForNonExistence(timeout: 5))
-    }
+    let done = app.buttons["pipeline-manage-sources-done"]
+    XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    done.click()
+    XCTAssertTrue(done.waitForNonExistence(timeout: 5))
     XCTAssertTrue(app.textFields["answer-pipeline-question"].exists)
   }
 
@@ -339,6 +413,7 @@ final class AnswersUITests: XCTestCase {
     text.typeText("Jetmarker waits 73 ms.")
     app.buttons["benchmark-add-document"].click()
     XCTAssertTrue(path.waitForNonExistence(timeout: 5))
+    dismissPipelineSources(in: app)
   }
 
   func testPinnedJacksonCorpusLoadsAndReplaysInInspector() throws {
@@ -367,7 +442,7 @@ final class AnswersUITests: XCTestCase {
     dismissPipelineSources(in: app)
     app.descendants(matching: .any).matching(identifier: "benchmark-questions-for-corpus")
       .firstMatch.click()
-    app.menuItems["benchmark-case-ArrayNode.remove(-1)"].click()
+    app.buttons["benchmark-case-ArrayNode.remove(-1)"].firstMatch.click()
     let question = app.textFields["answer-pipeline-question"]
     XCTAssertEqual(
       question.value as? String,
@@ -428,7 +503,7 @@ final class AnswersUITests: XCTestCase {
     let questions = app.descendants(matching: .any)
       .matching(identifier: "benchmark-questions-for-corpus").firstMatch
     questions.click()
-    app.menuItems["benchmark-case-Quote cleanup"].click()
+    app.buttons["benchmark-case-Quote cleanup"].firstMatch.click()
     let question = app.textFields["answer-pipeline-question"].value as? String
     XCTAssertTrue(question?.hasPrefix("In Commons CLI, what does quote stripping return") == true)
     app.buttons["answer-pipeline-run"].click()
@@ -516,6 +591,10 @@ final class AnswersUITests: XCTestCase {
     ).firstMatch
     XCTAssertTrue(entry.waitForExistence(timeout: 5))
     entry.click()
+    let detail = app.staticTexts["session-answer-question"]
+    XCTAssertTrue(detail.waitForExistence(timeout: 5))
+    XCTAssertEqual(detail.label, question)
+    app.buttons["view-answer-trace"].click()
     let panes = app.radioGroups["trace-inspector-pane"]
     XCTAssertTrue(panes.waitForExistence(timeout: 5))
     panes.radioButtons["Spans"].click()

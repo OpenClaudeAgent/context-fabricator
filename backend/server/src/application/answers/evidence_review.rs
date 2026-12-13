@@ -1,6 +1,8 @@
 //! Transient evidence for explaining why a local answer was withheld.
 
-use ctxfab_inference::generation::{Draft, GenerationStop};
+use ctxfab_inference::generation::{
+    Draft, FindingReviewCapture, GenerationResult, GenerationStop, ProposedLineCitation,
+};
 use serde::Serialize;
 
 use super::{SearchHit, SearchQuery};
@@ -30,6 +32,38 @@ impl From<GenerationStop> for Reason {
             GenerationStop::InvalidOutput => Self::InvalidModelOutput,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FailureStage {
+    Retrieval,
+    Context,
+    Generation,
+    Verification,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InspectionFailure<'a> {
+    stage: FailureStage,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    proposed_citations: Vec<InspectionCitation<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectionCitation<'a> {
+    passage: usize,
+    quote: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_line: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_line: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excerpt: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -155,6 +189,86 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum AttemptOutcome {
+    Verified,
+    Rejected,
+    NoUsablePrompt,
+    ContextLimit,
+    Deadline,
+    WorkerUnavailable,
+    WorkerBusy,
+    InvalidOutput,
+}
+
+impl From<GenerationStop> for AttemptOutcome {
+    fn from(stop: GenerationStop) -> Self {
+        match stop {
+            GenerationStop::ContextLimit => Self::ContextLimit,
+            GenerationStop::Deadline => Self::Deadline,
+            GenerationStop::WorkerUnavailable => Self::WorkerUnavailable,
+            GenerationStop::InvalidOutput => Self::InvalidOutput,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProofAttempt {
+    outcome: AttemptOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completion_input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finding_review: Option<FindingReviewCapture>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    proposed_line_citations: Vec<ProposedLineCitation>,
+}
+
+impl ProofAttempt {
+    pub(super) fn stopped(outcome: AttemptOutcome) -> Self {
+        Self {
+            outcome,
+            completion_input: None,
+            draft: None,
+            finding_review: None,
+            proposed_line_citations: Vec::new(),
+        }
+    }
+
+    pub(super) fn completed(result: &mut GenerationResult<Draft>, verified: bool) -> Self {
+        Self {
+            outcome: if verified {
+                AttemptOutcome::Verified
+            } else {
+                AttemptOutcome::Rejected
+            },
+            completion_input: result.completion_prompt.clone(),
+            draft: Some(result.draft.clone()),
+            finding_review: result.finding_review.take(),
+            proposed_line_citations: result.proposed_line_citations.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProofTrace {
+    pub initial: ProofAttempt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<ProofAttempt>,
+    pub publication: Publication,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Publication {
+    Published,
+    Withheld,
+}
+
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Pipeline {
@@ -168,6 +282,10 @@ pub(super) struct Pipeline {
     pub(super) completion_input: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) draft: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) proof: Option<ProofTrace>,
+    #[serde(skip)]
+    pub(super) proposed_line_citations: Vec<ProposedLineCitation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +302,10 @@ pub struct EvidenceReview {
 }
 
 impl EvidenceReview {
+    pub(super) fn capture_pipeline(&mut self) -> Option<&mut Pipeline> {
+        self.pipeline.as_mut()
+    }
+
     pub(super) fn new(query: &SearchQuery) -> Self {
         Self {
             question: query.original().to_owned(),
@@ -196,6 +318,60 @@ impl EvidenceReview {
             reason: Reason::NoCandidates,
             pipeline: None,
         }
+    }
+
+    pub(crate) fn inspection_failure(&self) -> Option<InspectionFailure<'_>> {
+        let capture = self.pipeline.as_ref()?;
+        let stage = match self.reason {
+            Reason::NoCandidates | Reason::NoUsableCandidates => FailureStage::Retrieval,
+            Reason::ContextLimit => FailureStage::Context,
+            Reason::GenerationDeadline | Reason::WorkerUnavailable | Reason::InvalidModelOutput => {
+                FailureStage::Generation
+            }
+            Reason::NoCitations | Reason::CitationsUnverified | Reason::EvidenceChanged => {
+                FailureStage::Verification
+            }
+            Reason::Verified => return None,
+        };
+        let proposed_citations = if matches!(stage, FailureStage::Verification) {
+            capture.draft.as_ref().map_or_else(Vec::new, |draft| {
+                draft
+                    .citations
+                    .iter()
+                    .enumerate()
+                    .map(|(index, citation)| {
+                        let proposal = capture.proposed_line_citations.get(index);
+                        let passage = proposal.map_or(citation.passage, |line| line.passage);
+                        let source = self.candidates.iter().find(|candidate| {
+                            candidate.slot == Some(passage)
+                                && matches!(
+                                    candidate.disposition,
+                                    Disposition::CitationUnverified | Disposition::EvidenceChanged
+                                )
+                        });
+                        let excerpt = source
+                            .and_then(|candidate| {
+                                candidate.text.as_ref().or(candidate.preview.as_ref())
+                            })
+                            .map(|text| text.chars().take(420).collect());
+                        InspectionCitation {
+                            passage,
+                            quote: &citation.quote,
+                            start_line: proposal.map(|line| line.start_line),
+                            end_line: proposal.map(|line| line.end_line),
+                            reference: source.map(|candidate| candidate.reference.as_str()),
+                            excerpt,
+                        }
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        Some(InspectionFailure {
+            stage,
+            proposed_citations,
+        })
     }
 
     pub(super) fn search(

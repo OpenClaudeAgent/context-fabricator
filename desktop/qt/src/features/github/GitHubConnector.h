@@ -31,7 +31,10 @@ class GitHubConnector final : public QObject {
     Q_PROPERTY(Credential credential READ credential NOTIFY changed FINAL)
     Q_PROPERTY(QString login READ login NOTIFY changed FINAL)
     Q_PROPERTY(QString feedback READ feedback NOTIFY changed FINAL)
+    Q_PROPERTY(bool repositorySsoRequired READ repositorySsoRequired NOTIFY changed FINAL)
     Q_PROPERTY(ctxfab::GitHubRepositoryList *repositoryList READ repositoryList CONSTANT FINAL)
+    Q_PROPERTY(QList<ctxfab::GitHubRepositoryEntry> answerBranches READ answerBranches NOTIFY
+                   changed FINAL)
     Q_PROPERTY(ctxfab::GitHubRepositoryList *candidateList READ candidateList CONSTANT FINAL)
     Q_PROPERTY(bool moreCandidates READ moreCandidates NOTIFY changed FINAL)
     Q_PROPERTY(QStringList branches READ branches NOTIFY changed FINAL)
@@ -73,11 +76,13 @@ class GitHubConnector final : public QObject {
     explicit GitHubConnector(BackendSupervisor &backend);
 
     [[nodiscard]] bool ready() const { return state_.has_value(); }
+    [[nodiscard]] bool repositorySsoRequired() const { return repositorySsoRequired_; }
     [[nodiscard]] bool busy() const { return busy_; }
     [[nodiscard]] Credential credential() const;
     [[nodiscard]] QString login() const;
     [[nodiscard]] QString feedback() const;
     GitHubRepositoryList *repositoryList() { return &repositoryList_; }
+    [[nodiscard]] QList<GitHubRepositoryEntry> answerBranches() const;
     GitHubRepositoryList *candidateList() { return &candidateList_; }
     void retranslate();
     [[nodiscard]] bool moreCandidates() const { return candidatePage_ > 0; }
@@ -169,6 +174,7 @@ class GitHubConnector final : public QObject {
                      const QString &feedback = {});
     void readCollectionState(Api &api, const QString &feedback = {});
     [[nodiscard]] bool validState(const openapi::GitHubState &state) const;
+    [[nodiscard]] std::optional<openapi::GitHubConfiguredRepository> draftBaseline() const;
     void updateState(const openapi::GitHubState &state, DraftResult draft);
     void scheduleCollectionPoll();
     void stopCollectionPoll();
@@ -208,6 +214,7 @@ class GitHubConnector final : public QObject {
     QString branchFilter_;
     QString filter_;
     QString feedback_;
+    bool repositorySsoRequired_ = false;
     QString collectionFeedback_;
     QString draftDataFeedback_;
     int candidatePage_ = 0;

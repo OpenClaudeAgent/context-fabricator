@@ -312,16 +312,27 @@ mod macos {
     }
 
     pub(super) fn release_pin() -> io::Result<Option<ManagedRuntimePin>> {
-        let config = (
-            option_env!("CTXFAB_RUNTIME_ARCHIVE_BYTES"),
-            option_env!("CTXFAB_RUNTIME_ARCHIVE_SHA256"),
-            option_env!("CTXFAB_RUNTIME_APPLE_TEAM_ID"),
-        );
-        let expanded = option_env!("CTXFAB_RUNTIME_ARCHIVE_EXPANDED_BYTES");
-        let bundle = option_env!("CTXFAB_RUNTIME_BUNDLE_BYTES");
-        let manifest = option_env!("CTXFAB_RUNTIME_BUNDLE_MANIFEST_SHA256");
+        parse_release_pin(
+            (
+                option_env!("CTXFAB_RUNTIME_ARCHIVE_BYTES"),
+                option_env!("CTXFAB_RUNTIME_ARCHIVE_SHA256"),
+                option_env!("CTXFAB_RUNTIME_APPLE_TEAM_ID"),
+            ),
+            option_env!("CTXFAB_RUNTIME_ARCHIVE_EXPANDED_BYTES"),
+            option_env!("CTXFAB_RUNTIME_BUNDLE_BYTES"),
+            option_env!("CTXFAB_RUNTIME_BUNDLE_MANIFEST_SHA256"),
+            option_env!("CTXFAB_RUNTIME_RELEASE_URL"),
+        )
+    }
+
+    fn parse_release_pin(
+        config: (Option<&str>, Option<&str>, Option<&str>),
+        expanded: Option<&str>,
+        bundle: Option<&str>,
+        manifest: Option<&str>,
+        url: Option<&str>,
+    ) -> io::Result<Option<ManagedRuntimePin>> {
         let invalid = || io::Error::other("invalid managed runtime release configuration");
-        let url = option_env!("CTXFAB_RUNTIME_RELEASE_URL");
         if let Some(url) = url {
             network::validate_release_url(url).map_err(|_| invalid())?;
         }
@@ -389,6 +400,53 @@ mod macos {
             runtime::clock::Clock,
         };
 
+        #[test]
+        fn release_requires_matching_sizes_digests_and_team() -> io::Result<()> {
+            let hash = "f".repeat(64);
+            let none = (None, None, None);
+            assert!(parse_release_pin(none, None, None, None, None)?.is_none());
+            assert!(parse_release_pin(none, Some("1"), None, None, None).is_err());
+            let config = (Some("60"), Some(hash.as_str()), Some("01234ABCDE"));
+            let pin = parse_release_pin(config, Some("100"), Some("99"), Some(&hash), None)?
+                .ok_or_else(|| io::Error::other("missing release"))?;
+            assert_eq!(pin.archive_bytes, 60);
+            assert_eq!(pin.bundle_bytes, 99);
+            assert_eq!(pin.archive_expanded_bytes, 100);
+            for invalid in [
+                (None, config.1, config.2),
+                (Some("0"), config.1, config.2),
+                (Some("536870913"), config.1, config.2),
+                (config.0, Some("abc"), config.2),
+                (config.0, config.1, Some("01234abcde")),
+            ] {
+                assert!(
+                    parse_release_pin(invalid, Some("100"), Some("99"), Some(&hash), None).is_err()
+                );
+            }
+            for (expanded, bundle, manifest) in [
+                ("100", "101", hash.as_str()),
+                ("0", "0", hash.as_str()),
+                ("4294967297", "1", hash.as_str()),
+                ("100", "99", "invalid"),
+            ] {
+                assert!(
+                    parse_release_pin(config, Some(expanded), Some(bundle), Some(manifest), None)
+                        .is_err()
+                );
+            }
+            assert!(
+                parse_release_pin(
+                    config,
+                    Some("100"),
+                    Some("99"),
+                    Some(&hash),
+                    Some("file:///bad")
+                )
+                .is_err()
+            );
+            Ok(())
+        }
+
         #[tokio::test]
         async fn hosted_admission_reserves_one_extra_archive_copy()
         -> Result<(), Box<dyn std::error::Error>> {
@@ -403,7 +461,7 @@ mod macos {
                     spacing: Duration::ZERO,
                 },
             )?;
-            let package = PinnedPackage {
+            let mut package = PinnedPackage {
                 root: directory.path().join("managed-runtime"),
                 pin: ManagedRuntimePin {
                     archive_bytes: 60,
@@ -426,6 +484,20 @@ mod macos {
             assert_eq!(package.download().await, Err(STORAGE_LIMIT.into()));
             assert_eq!(store.traffic(network::BUCKET)?.attempts, 0);
             assert!(!package.root.exists());
+            assert_eq!(package.archive_bytes(), 60);
+            assert_eq!(package.storage_peaks(), Some((160, Some(220))));
+            let identity = package.identity().ok_or("missing identity")?;
+            assert_eq!(identity.bundle_bytes, 90);
+            assert_eq!(identity.archive_sha256, "0".repeat(64));
+            package.download = None;
+            package.release_url = None;
+            assert_eq!(package.storage_peaks(), Some((160, None)));
+            assert!(package.download().await.is_err());
+            let archive = directory.path().join("bad.zip");
+            std::fs::write(&archive, [0; 60])?;
+            assert!(package.install(&archive).is_err());
+            assert!(reserve(&package.budget, &package.pin, 1).is_ok());
+            assert_eq!(store.traffic(network::BUCKET)?.attempts, 0);
             Ok(())
         }
     }

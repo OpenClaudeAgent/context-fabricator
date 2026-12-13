@@ -64,43 +64,47 @@ async fn request_download(
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match downloads.request(&request.profile) {
-        Ok(()) => (StatusCode::ACCEPTED, Json(request)).into_response(),
-        Err(error) => rejected(error),
-    }
+    download_response(
+        move || {
+            downloads.request(&request.profile)?;
+            Ok(request)
+        },
+        |request| (StatusCode::ACCEPTED, Json(request)).into_response(),
+    )
+    .await
 }
 
 async fn discard_partial(State(api): State<Api>, Path(profile): Path<String>) -> Response {
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || downloads.discard_partial(&profile)).await {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(error)) => rejected(error),
-        Err(_) => rejected(DownloadError::Unavailable),
-    }
+    download_response(
+        move || downloads.discard_partial(&profile),
+        |()| StatusCode::NO_CONTENT.into_response(),
+    )
+    .await
 }
 
 async fn pause(State(api): State<Api>, Path(profile): Path<String>) -> Response {
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || downloads.pause(&profile)).await {
-        Ok(Ok(())) => StatusCode::ACCEPTED.into_response(),
-        Ok(Err(error)) => rejected(error),
-        Err(_) => rejected(DownloadError::Unavailable),
-    }
+    download_response(
+        move || downloads.pause(&profile),
+        |()| StatusCode::ACCEPTED.into_response(),
+    )
+    .await
 }
 
 async fn resume(State(api): State<Api>, Path(profile): Path<String>) -> Response {
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || downloads.resume(&profile)).await {
-        Ok(Ok(())) => StatusCode::ACCEPTED.into_response(),
-        Ok(Err(error)) => rejected(error),
-        Err(_) => rejected(DownloadError::Unavailable),
-    }
+    download_response(
+        move || downloads.resume(&profile),
+        |()| StatusCode::ACCEPTED.into_response(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -113,11 +117,11 @@ async fn removal_plan(State(api): State<Api>, Path(profile): Path<String>) -> Re
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || downloads.removal_plan(&profile)).await {
-        Ok(Ok(plan)) => Json(plan).into_response(),
-        Ok(Err(error)) => rejected(error),
-        Err(_) => rejected(DownloadError::Unavailable),
-    }
+    download_response(
+        move || downloads.removal_plan(&profile),
+        |plan| Json(plan).into_response(),
+    )
+    .await
 }
 
 async fn remove(State(api): State<Api>, Path(profile): Path<String>, body: Bytes) -> Response {
@@ -141,16 +145,22 @@ async fn remove(State(api): State<Api>, Path(profile): Path<String>, body: Bytes
     let Some(downloads) = api.downloads else {
         return rejected(DownloadError::Unavailable);
     };
-    match tokio::task::spawn_blocking(move || {
-        if let Some(request) = request {
-            downloads.remove_guarded(&profile, Some(&request.identity))
-        } else {
-            downloads.remove(&profile)
-        }
-    })
+    download_response(
+        move || match request {
+            Some(request) => downloads.remove_guarded(&profile, Some(&request.identity)),
+            None => downloads.remove(&profile),
+        },
+        |()| StatusCode::NO_CONTENT.into_response(),
+    )
     .await
-    {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+}
+
+async fn download_response<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, DownloadError> + Send + 'static,
+    present: impl FnOnce(T) -> Response,
+) -> Response {
+    match tokio::task::spawn_blocking(operation).await {
+        Ok(Ok(value)) => present(value),
         Ok(Err(error)) => rejected(error),
         Err(_) => rejected(DownloadError::Unavailable),
     }

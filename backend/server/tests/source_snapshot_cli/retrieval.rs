@@ -181,7 +181,7 @@ fn locate(
 ) -> Result<Option<usize>, Box<dyn Error>> {
     let mut ranked = None;
     let mut seen = HashSet::new();
-    assert!(hits.len() <= 20);
+    assert!(hits.len() <= ctxfab_server::application::retrieval::MAX_RESULTS);
     for (index, hit) in hits.iter().enumerate() {
         let (locator, original) = reference.verify_location(hit, source)?;
         assert!(seen.insert(locator.start_byte), "duplicate passage");

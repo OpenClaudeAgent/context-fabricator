@@ -9,6 +9,152 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct AnswersTests {
   @Test
+  func resumingAnAnswerRequiresConfirmationBeforeReplacingTheDraft() async {
+    let scope = Components.Schemas.AnswerHistoryScope(repositoryId: 41, branch: "main")
+    let repository = Components.Schemas.AnswerReadinessRepository(
+      id: 41, name: "fixture/alpha", branch: "main")
+    let store = Self.makeStore(
+      question: "Current draft",
+      client: .init(resolveHistoryScope: { requested in
+        #expect(requested == scope)
+        return .init(available: true, repository: repository, alternatives: [])
+      }))
+    store.exhaustivity = .off
+
+    await store.send(.resume(.prepare("Previous question", scope)))
+    await store.receive(\.resume)
+    #expect(store.state.resume?.phase == .confirm)
+    #expect(store.state.question == "Current draft")
+
+    await store.send(.resume(.replaceDraft))
+    await store.receive(\.resume)
+    #expect(store.state.resume?.phase == .applied)
+    #expect(store.state.question == "Previous question")
+    #expect(store.state.codeSelection == .init(repositoryId: 41, branch: "main"))
+  }
+
+  @Test
+  func resumingAnUnavailableSourceRequiresAnExplicitReplacement() async {
+    let original = Components.Schemas.AnswerHistoryScope(repositoryId: 41, branch: "main")
+    let replacement = Components.Schemas.AnswerReadinessRepository(
+      id: 42, name: "fixture/beta", branch: "develop")
+    let selected = CodeSelection(repositoryId: 42, branch: "develop")
+    let store = Self.makeStore(
+      question: "",
+      client: .init(resolveHistoryScope: { requested in
+        if requested == original {
+          return .init(available: false, alternatives: [replacement])
+        }
+        #expect(requested == .init(repositoryId: 42, branch: "develop"))
+        return .init(available: true, repository: replacement, alternatives: [])
+      }))
+    store.exhaustivity = .off
+
+    await store.send(.resume(.prepare("Previous question", original)))
+    await store.receive(\.resume)
+    #expect(store.state.resume?.phase == .chooseSource([replacement]))
+    await store.send(.resume(.chooseSource(.init(repositoryId: 42, branch: "main"))))
+    #expect(store.state.question.isEmpty)
+    #expect(store.state.codeSelection == nil)
+
+    await store.send(.resume(.chooseSource(selected)))
+    await store.receive(\.resume)
+    #expect(store.state.resume?.phase == .applied)
+    #expect(store.state.question == "Previous question")
+    #expect(store.state.codeSelection == selected)
+  }
+
+  @Test(arguments: [true, false])
+  func resumingAnAnswerPreservesItsTypedScope(isWorkflow: Bool) async {
+    let commit = String(repeating: "a", count: 40)
+    let scope = Components.Schemas.AnswerHistoryScope(
+      repositoryId: 41, branch: "main", historyCommit: isWorkflow ? nil : commit,
+      actionsRunId: isWorkflow ? 92 : nil, actionsRunAttempt: isWorkflow ? 2 : nil)
+    let store = Self.makeStore(
+      question: "",
+      client: .init(resolveHistoryScope: { requested in
+        #expect(requested == scope)
+        return .init(
+          available: true, repository: .init(id: 41, name: "fixture/alpha", branch: "main"),
+          alternatives: [])
+      }))
+    store.exhaustivity = .off
+
+    await store.send(.resume(.prepare("Scoped question", scope)))
+    await store.receive(\.resume)
+    #expect(store.state.question == "Scoped question")
+    #expect(store.state.codeSelection == nil)
+    #expect(
+      store.state.actionsSelection
+        == (isWorkflow
+          ? .init(repositoryId: 41, branch: "main", runId: 92, attempt: 2) : nil))
+    #expect(
+      store.state.historySelection
+        == (isWorkflow
+          ? nil : .init(repositoryId: 41, branch: "main", child: commit)))
+  }
+
+  @Test
+  func failedResumeKeepsTheDraftAndCanBeDismissed() async {
+    let failure = URLError(.cannotConnectToHost)
+    let store = Self.makeStore(
+      question: "Current draft",
+      client: .init(resolveHistoryScope: { _ in
+        throw failure
+      }))
+    store.exhaustivity = .off
+
+    await store.send(.resume(.prepare("Previous question", .init())))
+    await store.receive(\.resume)
+    #expect(store.state.resume?.phase == .failed(failure.localizedDescription))
+    #expect(store.state.question == "Current draft")
+    await store.send(.resume(.cancel))
+    #expect(store.state.resume == nil)
+  }
+
+  @Test
+  func refreshingAFailedSourceUsesTheBackendRetryFlagAndReloadsReadiness() async {
+    let selection = CodeSelection(repositoryId: 41, branch: "main")
+    let repository = Components.Schemas.AnswerReadinessRepository(
+      id: 41, name: "fixture/alpha", branch: "main")
+    let initial = Components.Schemas.AnswerReadiness(
+      canAsk: false, waiting: false,
+      sourceFreshness: .init(
+        sources: [.init(repository: repository, state: .failed, canRetry: true)],
+        updating: 0, needsAttention: 1))
+    let ready = Components.Schemas.AnswerReadiness(
+      canAsk: true, waiting: false,
+      sourceFreshness: .init(
+        sources: [.init(repository: repository, state: .ready, canRetry: false)],
+        updating: 0, needsAttention: 0))
+    let retries = LockIsolated<[Int64]>([])
+    var state = Answers.State()
+    state.codeSelection = selection
+    state.readinessScope = selection
+    state.readiness = initial
+    state.models = Self.models(active: "q4")
+    let store = TestStore(initialState: state) {
+      Answers(
+        client: .init(
+          refreshSource: { id in retries.withValue { $0.append(id) } },
+          readReadiness: { scope, _ in
+            #expect(scope == selection)
+            return ready
+          }))
+    } withDependencies: {
+      $0.uuid = .incrementing
+    }
+
+    await store.send(.retrySource(.init(repositoryId: 41, branch: "develop")))
+    await store.send(.retrySource(selection)) { $0.sourceRefreshID = UUID(0) }
+    await store.receive(\.sourceRefreshFinished) { $0.sourceRefreshID = nil }
+    await store.receive(\.readReadiness)
+    await store.receive(\.readinessLoaded) { $0.readiness = ready }
+    await store.send(.retrySource(selection))
+    #expect(retries.value == [41])
+  }
+
+  @Test
   func sourcePurgeClearsTheTransientReviewForAWithheldAnswer() async {
     var initial = Answers.State()
     initial.answer = .init(
@@ -55,9 +201,11 @@ struct AnswersTests {
       outcome: .insufficientEvidence, model: "q4", mode: .bm25, citations: [])
     let published = Self.groundedAnswer(model: "q4")
     let first = Answers.SessionQuestion(
-      id: "withheld-trace", text: "Original question", outcome: .insufficientEvidence)
+      id: "withheld-trace", text: "Original question", traceID: "withheld-trace",
+      scope: .init(), repositoryName: nil, answer: withheld, feedback: nil)
     let second = Answers.SessionQuestion(
-      id: "published-trace", text: "Next question", outcome: .answered)
+      id: "published-trace", text: "Next question", traceID: "published-trace",
+      scope: .init(), repositoryName: nil, answer: published, feedback: nil)
     let store = Self.makeStore(
       question: first.text,
       client: .init(ask: { question, id in
@@ -114,13 +262,7 @@ struct AnswersTests {
         },
         cancel: { id in cancelled.withValue { $0.append(id) } }))
 
-    await store.send(.cancelAnswer)
-    await store.send(.ask) { $0.answerRequest = .init(id: UUID(0), question: "Hold the answer") }
-    await store.send(.cancelAnswer) { $0.answerRequest?.cancelling = true }.finish()
-    #expect(store.state.answerBusy && store.state.answerCancelling && store.state.answer == nil)
-    await store.send(.cancelAnswer)
-    await store.send(.ask)
-    await store.send(.selectModel("q5"))
+    await startCancellation(store)
     #expect(cancelled.value == [UUID(0)])
 
     completion.finish()
@@ -142,7 +284,10 @@ struct AnswersTests {
       $0.answer = replacement
       $0.answerTraceID = "0123456789abcdef0123456789abcdef"
       $0.sessionQuestions = [
-        .init(id: "0123456789abcdef0123456789abcdef", text: "Retry cooldown", outcome: .answered)
+        .init(
+          id: "0123456789abcdef0123456789abcdef", text: "Retry cooldown",
+          traceID: "0123456789abcdef0123456789abcdef", scope: .init(), repositoryName: nil,
+          answer: replacement, feedback: nil)
       ]
     }
   }
@@ -214,14 +359,7 @@ struct AnswersTests {
           return selected
         }))
 
-    await store.send(.selectModel("q4"))
-    await store.send(.loadModels) { $0.modelRequest = .init(id: UUID(0), profile: nil) }
-    await store.send(.selectModel("q5")) { $0.modelRequest = .init(id: UUID(1), profile: "q5") }
-    #expect(store.state.activeModel?.id == "q4")
-    #expect(!store.state.canAsk)
-    await store.send(.ask)
-    await store.send(.selectModel("q5"))
-    await store.send(.loadModels)
+    await beginSelection(store)
     await store.send(.modelsLoaded(UUID(0), original))
     await store.send(.modelControlFailed(UUID(0), "Old catalog error"))
     selection.finish()
@@ -229,12 +367,18 @@ struct AnswersTests {
       $0.modelRequest = nil
       $0.models = selected
     }
+    await store.receive(\.readReadiness)
     #expect(store.state.activeModel?.id == "q5")
     #expect(store.state.canAsk)
     await store.send(.ask) { $0.answerRequest = .init(id: UUID(2), question: "Retry cooldown") }
     await store.receive(\.answered) {
       $0.answerRequest = nil
       $0.answer = answer
+      $0.sessionQuestions = [
+        .init(
+          id: UUID(2).uuidString, text: "Retry cooldown", traceID: nil, scope: .init(),
+          repositoryName: nil, answer: answer, feedback: nil)
+      ]
     }
     #expect(reads.value == 1)
     #expect(switches.value == ["q5"])
@@ -260,6 +404,7 @@ struct AnswersTests {
     await store.receive(\.modelControlFailed) {
       $0.modelRequest = nil
       $0.modelFeedback = FixtureError.unavailable.localizedDescription
+      $0.modelFailureProfile = "q5"
     }
     #expect(store.state.models == original)
     #expect(store.state.canAsk)
@@ -267,6 +412,11 @@ struct AnswersTests {
     await store.receive(\.answered) {
       $0.answerRequest = nil
       $0.answer = answer
+      $0.sessionQuestions = [
+        .init(
+          id: UUID(1).uuidString, text: "Retry cooldown", traceID: nil, scope: .init(),
+          repositoryName: nil, answer: answer, feedback: nil)
+      ]
     }
   }
 
@@ -292,25 +442,27 @@ struct AnswersTests {
           return lineage
         },
         materializeHistory: { actual in #expect(actual == selection) }))
-    await store.send(.loadRepositories)
-    await store.receive(\.repositoriesLoaded) { $0.historyRepositories = [repository] }
-    await store.send(.refreshHistory(41)) {
-      $0.historyBusy = true
-      $0.historyRepositoryId = 41
-    }
-    await store.receive(\.historyLoaded) {
-      $0.historyBusy = false
-      $0.historyLineage = lineage
-    }
+    await loadHistory(store, fixture: fixture)
     await store.send(.prepareHistory(child)) { $0.historyBusy = true }
     await store.receive(\.historyPrepared) {
       $0.historyBusy = false
       $0.historySelection = selection
     }
-    await store.send(.ask) { $0.answerRequest = .init(id: UUID(0), question: "What changed?") }
+    await store.send(.ask) {
+      $0.answerRequest = .init(
+        id: UUID(0), question: "What changed?",
+        scope: .init(repositoryId: 41, branch: selection.branch, historyCommit: selection.child),
+        repositoryName: repository.repository.fullName)
+    }
     await store.receive(\.answered) {
       $0.answerRequest = nil
       $0.answer = answer
+      $0.sessionQuestions = [
+        .init(
+          id: UUID(0).uuidString, text: "What changed?", traceID: nil,
+          scope: .init(repositoryId: 41, branch: selection.branch, historyCommit: selection.child),
+          repositoryName: repository.repository.fullName, answer: answer, feedback: nil)
+      ]
     }
     await store.send(.clearHistory) { $0.historySelection = nil }
   }
@@ -349,16 +501,64 @@ struct AnswersTests {
     await store.send(.selectCode(.init(repositoryId: 41, branch: "untracked")))
     await store.send(.selectCode(selection)) { $0.codeSelection = selection }
     await store.send(.ask) {
-      $0.answerRequest = .init(id: UUID(0), question: "Where is the limit?")
+      $0.answerRequest = .init(
+        id: UUID(0), question: "Where is the limit?",
+        scope: .init(repositoryId: 41, branch: "main"),
+        repositoryName: current.repository.fullName)
     }
     await store.receive(\.answered) {
       $0.answerRequest = nil
       $0.answer = answer
       $0.answerTraceID = "scoped-answer"
       $0.sessionQuestions = [
-        .init(id: "scoped-answer", text: "Where is the limit?", outcome: .answered)
+        .init(
+          id: "scoped-answer", text: "Where is the limit?", traceID: "scoped-answer",
+          scope: .init(repositoryId: 41, branch: "main"),
+          repositoryName: current.repository.fullName,
+          answer: answer, feedback: nil)
       ]
     }
+    await checkBranchChange(store, moved: moved, selection: selection)
+  }
+
+  private func startCancellation(_ store: TestStoreOf<Answers>) async {
+    await store.send(.cancelAnswer)
+    await store.send(.ask) { $0.answerRequest = .init(id: UUID(0), question: "Hold the answer") }
+    await store.send(.cancelAnswer) { $0.answerRequest?.cancelling = true }.finish()
+    #expect(store.state.answerBusy && store.state.answerCancelling && store.state.answer == nil)
+    await store.send(.cancelAnswer)
+    await store.send(.ask)
+    await store.send(.selectModel("q5"))
+  }
+
+  private func beginSelection(_ store: TestStoreOf<Answers>) async {
+    await store.send(.selectModel("q4"))
+    await store.send(.loadModels) { $0.modelRequest = .init(id: UUID(0), profile: nil) }
+    await store.send(.selectModel("q5")) { $0.modelRequest = .init(id: UUID(1), profile: "q5") }
+    #expect(store.state.activeModel?.id == "q4")
+    #expect(!store.state.canAsk)
+    await store.send(.ask)
+    await store.send(.selectModel("q5"))
+    await store.send(.loadModels)
+  }
+
+  private func loadHistory(_ store: TestStoreOf<Answers>, fixture: HistoryFixture) async {
+    await store.send(.loadRepositories)
+    await store.receive(\.repositoriesLoaded) { $0.historyRepositories = [fixture.repository] }
+    await store.send(.refreshHistory(41)) {
+      $0.historyBusy = true
+      $0.historyRepositoryId = 41
+    }
+    await store.receive(\.historyLoaded) {
+      $0.historyBusy = false
+      $0.historyLineage = fixture.lineage
+    }
+  }
+
+  private func checkBranchChange(
+    _ store: TestStoreOf<Answers>, moved: Components.Schemas.GitHubConfiguredRepository,
+    selection: CodeSelection
+  ) async {
     await store.send(.repositoriesLoaded([moved])) {
       $0.codeRepositories = [moved]
       $0.historyRepositories = [moved]

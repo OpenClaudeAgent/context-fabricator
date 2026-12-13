@@ -3,7 +3,9 @@ use rusqlite::{Connection, named_params};
 use super::retrieval::{CANDIDATE_COLUMNS, hit};
 use super::{CODE_COLLECTION, SqliteStore, scope_parameters, storage_failure};
 use crate::application::{
-    Failure, SearchHit, SearchQuery, answers::Excerpt, retrieval::MAX_RESULTS,
+    Failure, SearchHit, SearchQuery,
+    answers::Excerpt,
+    retrieval::{MAX_RESULTS, declarations::preferred_declarations},
 };
 
 mod java_method;
@@ -16,6 +18,7 @@ const SYMBOL_CANDIDATES: usize = 128;
 enum Selection<'a> {
     Text,
     Declarations,
+    OptionGuides,
     File(i64, &'a str, usize),
 }
 
@@ -49,6 +52,16 @@ pub(super) fn readme_section(
         return Ok(None);
     };
     readme::visible_section(&snapshot, query, *publication, source).map_err(storage_failure)
+}
+
+pub(super) fn option_guides(
+    store: &SqliteStore,
+    query: &SearchQuery,
+) -> Result<Vec<SearchHit>, Failure> {
+    let db = store.read()?;
+    select(&db, query, &fts_terms(query), Selection::OptionGuides)
+        .map(|rows| rows.into_iter().map(|(hit, _)| hit).collect())
+        .map_err(storage_failure)
 }
 
 fn repository_words(query: &SearchQuery) -> Vec<&str> {
@@ -203,20 +216,11 @@ pub(super) fn rank(store: &SqliteStore, query: &SearchQuery) -> Result<Vec<Searc
             Selection::Declarations,
         )
         .map_err(storage_failure)?;
-        symbols.retain(|(hit, _)| {
-            hit.location
-                .as_ref()
-                .is_some_and(|location| declaration_language(&location.path))
-                && (!has_file_reference || resolved.contains(&hit.source))
-        });
-        // Keep one definition per explicit symbol, leaving space for ordinary retrieval.
-        for identifier in identifiers {
-            if let Some((hit, _)) = symbols
-                .iter()
-                .find(|(_, content)| has_definition(content, identifier))
-            {
-                append(&mut ranked, hit.clone());
-            }
+        if has_file_reference {
+            symbols.retain(|(hit, _)| resolved.contains(&hit.source));
+        }
+        for hit in preferred_declarations(&symbols, &identifiers) {
+            append(&mut ranked, hit.clone());
         }
     }
 
@@ -276,6 +280,13 @@ fn select(
     let (repository_id, branch) = scope_parameters(query.scope());
     let current = "AND d.publication_id IS NOT NULL AND d.kind = 'current'";
     let (content, filter, limit, publication, source) = match selection {
+        Selection::OptionGuides => (
+            "d.content",
+            "AND d.kind='current' AND d.publication_id IS NOT NULL AND (lower(d.title) LIKE '%.md' OR lower(d.title) LIKE '%.rst') AND instr(d.content,'--')>0",
+            SYMBOL_CANDIDATES,
+            None,
+            None,
+        ),
         Selection::Declarations => ("d.content", current, SYMBOL_CANDIDATES, None, None),
         Selection::File(publication, source, limit) => {
             ("''", current, limit, Some(publication), Some(source))
@@ -312,67 +323,31 @@ fn select(
         .collect()
 }
 
-fn identifier_character(character: char) -> bool {
-    character == '_' || character.is_alphanumeric()
-}
-
-fn declaration_language(path: &str) -> bool {
-    matches!(
-        std::path::Path::new(path)
-            .extension()
-            .and_then(std::ffi::OsStr::to_str),
-        Some("rs" | "swift" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "go" | "zig")
+/// Read current indexed passages for one unambiguous, bounded Java source.
+pub(super) fn java_file_hits(
+    store: &SqliteStore,
+    query: &SearchQuery,
+    name: &str,
+) -> Result<Vec<SearchHit>, Failure> {
+    let mut db = store.read()?;
+    let tx = db.transaction().map_err(storage_failure)?;
+    let files = resolve_publications(
+        &tx,
+        query,
+        name,
+        "scope.repository_id IS NOT NULL AND s.tracked_ref='refs/heads/'||scope.branch
+         AND (f.path LIKE '%/main/java/%' OR f.path LIKE '%/test/java/%')
+         AND substr(f.path,-length(:names)-1)='/'||:names",
     )
-}
-
-fn has_definition(content: &str, identifier: &str) -> bool {
-    content.lines().any(|line| {
-        // Favor simple code declarations. Other syntaxes remain searchable by BM25.
-        let line = line.trim_start();
-        let line = line
-            .strip_prefix("pub(")
-            .and_then(|visibility| visibility.split_once(')'))
-            .map_or(line, |(_, definition)| definition.trim_start());
-        let prefix_end = line
-            .find(['"', '\'', '/', '*', '=', '{', '}', '#'])
-            .unwrap_or(line.len());
-        let mut terms = line[..prefix_end]
-            .split(|character: char| !identifier_character(character))
-            .filter(|term| !term.is_empty());
-        terms
-            .find(|term| {
-                !matches!(
-                    *term,
-                    "pub"
-                        | "private"
-                        | "internal"
-                        | "public"
-                        | "package"
-                        | "fileprivate"
-                        | "export"
-                        | "declare"
-                        | "async"
-                        | "unsafe"
-                        | "final"
-                )
-            })
-            .is_some_and(|term| {
-                matches!(
-                    term,
-                    "const"
-                        | "static"
-                        | "let"
-                        | "var"
-                        | "fn"
-                        | "func"
-                        | "function"
-                        | "struct"
-                        | "class"
-                        | "enum"
-                        | "trait"
-                        | "interface"
-                )
-            })
-            && terms.next().is_some_and(|term| term == identifier)
-    })
+    .map_err(storage_failure)?;
+    let [(publication, source)] = files.as_slice() else {
+        return Ok(Vec::new());
+    };
+    let mut stmt=tx.prepare(&format!("SELECT {CANDIDATE_COLUMNS} FROM documents d JOIN collections c ON c.name=d.collection WHERE d.publication_id=?1 AND d.source=?2 AND d.kind='current' ORDER BY d.passage_start LIMIT 161")).map_err(storage_failure)?;
+    let hits = stmt
+        .query_map((publication, source), hit)
+        .map_err(storage_failure)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage_failure)?;
+    Ok(if hits.len() <= 160 { hits } else { Vec::new() })
 }

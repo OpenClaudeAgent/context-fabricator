@@ -218,7 +218,7 @@ def run(args):
                                 repository_id=rid,
                             )
                             ms = round((time.monotonic() - started) * 1000, 2)
-                            assert len(hits) <= 20
+                            assert len(hits) <= 50
                             assert len(
                                 {
                                     (h["source"], h["location"]["startByte"])
@@ -227,6 +227,7 @@ def run(args):
                             ) == len(hits)
                             for hit in hits:
                                 reopen(hit)
+                            hits = hits[:20]  # Preserve the pilot’s top-20 replay format.
                             row = {
                                 "id": case["id"],
                                 "split": case["split"],

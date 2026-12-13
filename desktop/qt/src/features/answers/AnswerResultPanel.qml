@@ -10,6 +10,7 @@ ColumnLayout {
     required property answerResult result
     required property string traceId
     property string citationsTitle: qsTr("Sources")
+    property bool showProposed: false
     signal traceRequested(string traceId)
 
     spacing: 8
@@ -40,76 +41,10 @@ ColumnLayout {
         wrapMode: TextEdit.Wrap
         background: null
     }
-    SurfaceGroup {
+    AnswerCitations {
         Layout.fillWidth: true
-        Layout.topMargin: 8
-        visible: panel.result.citations.length > 0
-        title: panel.citationsTitle
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 8
-
-            Repeater {
-                model: panel.result.citations
-                delegate: ColumnLayout {
-                    id: source
-
-                    required property answerCitation modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 1
-                        visible: source.index > 0
-                        color: Theme.outline
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: source.modelData.lines.toString() === ""
-                        text: source.modelData.label
-                        color: Theme.text
-                        textFormat: Text.PlainText
-                        font.family: Theme.fixedFont
-                        wrapMode: Text.Wrap
-                    }
-                    ActionButton {
-                        Layout.maximumWidth: source.width
-                        visible: source.modelData.lines.toString() !== ""
-                        text: source.modelData.label
-                        Accessible.name: qsTr("Open the cited lines on GitHub") + " " + text
-                        onClicked: Qt.openUrlExternally(source.modelData.lines)
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: text !== ""
-                        text: source.modelData.comparison || source.modelData.workflow
-                        textFormat: Text.PlainText
-                        color: Theme.muted
-                        wrapMode: Text.Wrap
-                    }
-                    ActionButton {
-                        visible: source.modelData.run.toString() !== ""
-                        text: qsTr("View run")
-                        onClicked: Qt.openUrlExternally(source.modelData.run)
-                    }
-                    TextArea {
-                        Layout.fillWidth: true
-                        objectName: "answerCitationQuote"
-                        padding: 10
-                        readOnly: true
-                        text: source.modelData.quote
-                        textFormat: TextEdit.PlainText
-                        wrapMode: TextEdit.Wrap
-                        background: Rectangle {
-                            radius: Theme.controlRadius
-                            color: Theme.raised
-                        }
-                    }
-                }
-            }
-        }
+        result: panel.result
+        verifiedTitle: panel.citationsTitle
+        showProposed: panel.showProposed
     }
 }

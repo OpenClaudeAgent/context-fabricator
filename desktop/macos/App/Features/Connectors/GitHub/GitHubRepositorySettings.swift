@@ -52,6 +52,7 @@ struct GitHubOptionsSheet: View {
   }
 
   private var feedback: String? {
+    if let message = store.repositorySsoMessage { return message }
     guard store.requiresDraftReview else { return store.feedback }
     if !store.canReviewRepositoryEdits {
       return locale.localized("This repository was removed. Close settings to add it again.")
@@ -406,10 +407,17 @@ struct GitHubOptionsSheet: View {
       accessRow("Contents", status: repository.contents, id: "github-contents-access")
       accessRow("GitHub Actions", status: repository.actions, id: "github-actions-access")
       LabeledContent("Credentials") {
-        Button(connected ? "Manage Token…" : "Reconnect GitHub…") {
-          store.send(.openRepositoryAccount)
+        if store.repositorySsoRequired, let value = store.snapshot?.classicSettingsUrl,
+          let url = URL(string: value)
+        {
+          Link("Configure SSO", destination: url)
+            .accessibilityIdentifier("github-configure-repository-sso")
+        } else {
+          Button(connected ? "Manage Token…" : "Reconnect GitHub…") {
+            store.send(.openRepositoryAccount)
+          }
+          .accessibilityIdentifier("github-repository-account")
         }
-        .accessibilityIdentifier("github-repository-account")
       }
       if connected {
         LabeledContent("Verification") {
@@ -422,7 +430,9 @@ struct GitHubOptionsSheet: View {
     } footer: {
       if !connected {
         Text("Reconnect to check this repository using a GitHub token.")
-      } else if repository.contents == .unavailable || repository.actions == .unavailable {
+      } else if !store.repositorySsoRequired
+        && (repository.contents == .unavailable || repository.actions == .unavailable)
+      {
         Text(
           "Check the branch, the token’s Resource owner and read permissions, and any pending organization approval."
         )

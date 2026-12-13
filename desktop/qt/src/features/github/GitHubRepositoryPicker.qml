@@ -127,15 +127,12 @@ SurfaceDialog {
                 ScrollBar.vertical: ScrollBar {}
             }
 
-            Label {
-                anchors.centerIn: parent
-                width: parent.width - 16
+            PanelState {
+                anchors.fill: parent
                 visible: candidates.count === 0
                 objectName: "githubNoCandidates"
-                text: picker.github.busy ? qsTr("Loading repositories…") : (search.text.trim().length > 0 ? qsTr("No repositories match this filter.") : qsTr("No repositories in the loaded list."))
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                color: Theme.muted
+                loading: picker.github.busy
+                message: loading ? qsTr("Loading repositories…") : (search.text.trim().length > 0 ? qsTr("No repositories match this filter.") : qsTr("No repositories in the loaded list."))
             }
         }
 

@@ -9,11 +9,11 @@ ColumnLayout {
 
     required property PipelineInspector pipeline
     required property string question
-    required property int selectedCase
     property int stage: 2
     readonly property bool wide: width >= 740
     readonly property list<string> stageLabels: [qsTr("Corpus"), qsTr("Search Index"), qsTr("Retrieval"), qsTr("Embeddings"), qsTr("Ranking"), qsTr("Model Input"), qsTr("Model Output"), qsTr("Citation Verification")]
     signal questionEdited(string text)
+    signal questionPicked(int suite, int index, string text)
 
     spacing: 10
 
@@ -23,6 +23,7 @@ ColumnLayout {
         SurfaceInput {
             id: query
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             objectName: "pipelineQuestion"
             text: pane.question
             placeholderText: qsTr("Question about the local corpus")
@@ -30,7 +31,26 @@ ColumnLayout {
             onTextEdited: pane.questionEdited(text)
             onAccepted: {
                 if (run.enabled)
-                    pane.pipeline.ask(text, pane.selectedCase); // qmllint disable compiler
+                    pane.pipeline.ask(text); // qmllint disable compiler
+            }
+        }
+        ActionButton {
+            id: questionsButton
+            objectName: "pipelineQuestions"
+            text: qsTr("Questions…")
+            enabled: !pane.pipeline.busy && !pane.pipeline.sources.busy
+            onClicked: questionPicker.open()
+
+            PipelineQuestionPicker {
+                id: questionPicker
+
+                questions: pane.pipeline.questions
+                x: questionsButton.width - width
+                y: questionsButton.height + 6
+                width: Math.min(520, pane.width - run.width - 6)
+                height: Math.min(300, pane.height - questionsButton.height - 12)
+                onPicked: (suite, index, text) => pane.questionPicked(suite, index, text)
+                onClosed: query.forceActiveFocus()
             }
         }
         ActionButton {
@@ -38,8 +58,8 @@ ColumnLayout {
             objectName: "runPipelineQuestion"
             text: qsTr("Run")
             highlighted: true
-            enabled: query.text.trim().length > 0 && !pane.pipeline.busy && !pane.pipeline.sources.busy && (pane.pipeline.selectedSuite === -1 || pane.pipeline.sourceReady)
-            onClicked: pane.pipeline.ask(query.text, pane.selectedCase) // qmllint disable compiler
+            enabled: query.text.trim().length > 0 && pane.pipeline.canAsk
+            onClicked: pane.pipeline.ask(query.text) // qmllint disable compiler
         }
     }
 
@@ -131,15 +151,18 @@ ColumnLayout {
             }
 
             Item {
+                id: stageFrame
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 objectName: "pipelineStageFrame"
+                readonly property bool showsStageText: pane.stage !== 5 && pane.stage !== 7 && !(pane.stage === 2 && pane.pipeline.details.hasReview)
+                readonly property bool missingStageData: pane.pipeline.result.present && showsStageText && stageContents.text === "" && pane.stage !== 7
 
                 ScrollView {
                     id: panelScroll
 
                     anchors.fill: parent
-                    visible: pane.pipeline.result.present && !pane.pipeline.busy
+                    visible: pane.pipeline.result.present && !pane.pipeline.busy && !stageFrame.missingStageData
                     contentWidth: availableWidth
                     clip: true
 
@@ -154,6 +177,14 @@ ColumnLayout {
                             textFormat: Text.PlainText
                             font.weight: Font.DemiBold
                             wrapMode: Text.Wrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: pane.stage !== 7 && pane.stage === pane.pipeline.diagnosticStage
+                            text: visible ? pane.pipeline.result.text : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.muted
                         }
                         TraceEvidencePanel {
                             Layout.fillWidth: true
@@ -214,11 +245,13 @@ ColumnLayout {
                             result: pane.pipeline.result
                             traceId: ""
                             citationsTitle: qsTr("Verified Citations")
+                            showProposed: true
                         }
                         TextArea {
+                            id: stageContents
                             Layout.fillWidth: true
                             objectName: "pipelineStageContents"
-                            visible: pane.stage !== 5 && !(pane.stage === 2 && pane.pipeline.details.hasReview)
+                            visible: stageFrame.showsStageText && text !== ""
                             readOnly: true
                             selectByMouse: true
                             wrapMode: TextEdit.Wrap
@@ -229,7 +262,6 @@ ColumnLayout {
                                     return "";
                                 return pane.pipeline.stageText(pane.stage); // qmllint disable compiler
                             }
-                            placeholderText: qsTr("No data recorded for this stage.")
                         }
                     }
                 }
@@ -245,13 +277,13 @@ ColumnLayout {
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28
                         palette.dark: Theme.accent
-                        running: pane.pipeline.busy || pane.pipeline.sources.loadingOverview
+                        running: pane.pipeline.sources.loadingOverview
                         visible: running
                         objectName: "pipelineCenteredLoader"
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: pane.pipeline.busy ? (pane.pipeline.indexTotal > 0 ? qsTr("Preparing benchmark embeddings…") : qsTr("Running local Answers…")) : pane.pipeline.sources.loadingOverview ? qsTr("Loading sources…") : pane.pipeline.feedback || qsTr("Run a question")
+                        text: pane.pipeline.busy ? qsTr("Question in progress") : pane.pipeline.sources.loadingOverview ? qsTr("Loading sources…") : stageFrame.missingStageData ? qsTr("No data recorded for this stage.") : pane.pipeline.feedback || qsTr("Run a question")
                         color: Theme.muted
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap

@@ -9,6 +9,18 @@ SurfaceDialog {
 
     required property AnswerHistory history
     required property Answers answers
+    required property GitHubConnector github
+    property string sessionKey
+    property savedAnswer emptyAnswer
+    readonly property savedAnswer sessionAnswer: {
+        const questions = answers.sessionQuestions;
+        for (let index = 0; index < questions.length; ++index) {
+            const entry = questions[index];
+            if (entry.key === sessionKey)
+                return entry.detail;
+        }
+        return emptyAnswer;
+    }
     readonly property bool wide: width >= 590
     readonly property bool showsSelection: history.selectedId !== ""
     property bool opensSettings: false
@@ -18,8 +30,8 @@ SurfaceDialog {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(640, parent.width - 24)
-    height: Math.min(wide ? 430 : 530, parent.height - 24)
+    width: Math.min(840, parent.width - 24)
+    height: Math.min(580, parent.height - 24)
     modal: true
     closePolicy: Popup.CloseOnEscape
     title: qsTr("Answer History")
@@ -27,9 +39,12 @@ SurfaceDialog {
 
     onAboutToShow: {
         tabs.currentIndex = answers.sessionQuestions.length > 0 && !history.savingEnabled ? 0 : 1;
+        sessionKey = answers.sessionQuestions.length > 0 ? answers.sessionQuestions[0].key : "";
+        github.reload(); // qmllint disable compiler
         history.open(); // qmllint disable compiler
     }
     onClosed: {
+        answers.cancelResume(); // qmllint disable compiler
         history.close(); // qmllint disable compiler
         if (opensSettings) {
             opensSettings = false;
@@ -38,6 +53,14 @@ SurfaceDialog {
             const traceId = destinationTraceId;
             destinationTraceId = "";
             traceRequested(traceId);
+        }
+    }
+
+    Connections {
+        target: dialog.answers
+        function onHistoryQuestionResumed() {
+            if (dialog.visible)
+                dialog.close();
         }
     }
 
@@ -68,6 +91,7 @@ SurfaceDialog {
 
     ColumnLayout {
         anchors.fill: parent
+        objectName: "answerHistoryContent"
         spacing: 10
 
         TabBar {
@@ -76,6 +100,7 @@ SurfaceDialog {
             Layout.preferredWidth: Math.min(250, dialog.availableWidth)
             Accessible.name: qsTr("History type")
             objectName: "answerHistoryType"
+            onCurrentIndexChanged: dialog.answers.cancelResume() // qmllint disable compiler
             spacing: 2
             background: Rectangle {
                 color: Theme.raised
@@ -83,9 +108,11 @@ SurfaceDialog {
             }
             SegmentTab {
                 text: qsTr("This Session")
+                objectName: "historySessionTab"
             }
             SegmentTab {
                 text: qsTr("Saved")
+                objectName: "historySavedTab"
             }
         }
 
@@ -104,31 +131,77 @@ SurfaceDialog {
                     color: Theme.muted
                     wrapMode: Text.Wrap
                 }
-                ListView {
-                    id: recent
-
+                RowLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: count > 0
-                    clip: true
-                    model: dialog.answers.sessionQuestions
-                    ScrollBar.vertical: ScrollBar {}
-                    delegate: HistoryRow {
-                        required property sessionQuestion modelData
-                        width: recent.width
-                        question: modelData.text
-                        subtitle: modelData.outcome
-                        onClicked: dialog.openTrace(modelData.traceId)
+                    visible: recent.count > 0
+
+                    ListView {
+                        id: recent
+
+                        Layout.fillWidth: !dialog.wide
+                        Layout.preferredWidth: dialog.wide ? 216 : dialog.availableWidth
+                        Layout.fillHeight: true
+                        visible: dialog.wide || !dialog.sessionAnswer.present
+                        objectName: "historySessionList"
+                        clip: true
+                        model: dialog.answers.sessionQuestions
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: HistoryRow {
+                            required property sessionQuestion modelData
+                            width: recent.width
+                            question: modelData.text
+                            subtitle: modelData.outcome
+                            highlighted: modelData.key === dialog.sessionKey
+                            objectName: "historySession-" + modelData.key
+                            onClicked: {
+                                dialog.answers.cancelResume(); // qmllint disable compiler
+                                dialog.sessionKey = modelData.key;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 1
+                        Layout.fillHeight: true
+                        visible: dialog.wide
+                        color: Theme.outline
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: dialog.wide || dialog.sessionAnswer.present
+
+                        ActionButton {
+                            visible: !dialog.wide && dialog.sessionAnswer.present
+                            text: qsTr("Back")
+                            onClicked: {
+                                dialog.answers.cancelResume(); // qmllint disable compiler
+                                dialog.sessionKey = "";
+                            }
+                        }
+                        PanelState {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            visible: !dialog.sessionAnswer.present
+                            message: qsTr("Select an answer to view it.")
+                        }
+                        SavedAnswerDetail {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            visible: dialog.sessionAnswer.present
+                            entry: dialog.sessionAnswer
+                            answers: dialog.answers
+                            github: dialog.github
+                            sessionEntry: true
+                            onTraceRequested: traceId => dialog.openTrace(traceId)
+                        }
                     }
                 }
-                Label {
+                PanelState {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: recent.count === 0
-                    text: qsTr("No Questions This Session")
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    wrapMode: Text.Wrap
+                    message: qsTr("No Questions This Session")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -150,13 +223,6 @@ SurfaceDialog {
             ColumnLayout {
                 spacing: 10
 
-                Label {
-                    Layout.fillWidth: true
-                    visible: saved.count > 0 && (dialog.wide || !dialog.showsSelection)
-                    text: qsTr("Saved locally. Viewing an entry does not ask the model again.")
-                    color: Theme.muted
-                    wrapMode: Text.Wrap
-                }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -182,7 +248,10 @@ SurfaceDialog {
                             subtitle: entry.completedAt
                             highlighted: entry.key === dialog.history.selectedId
                             objectName: "savedAnswer-" + entry.key
-                            onClicked: dialog.history.select(index) // qmllint disable compiler
+                            onClicked: {
+                                dialog.answers.cancelResume(); // qmllint disable compiler
+                                dialog.history.select(index); // qmllint disable compiler
+                            }
                         }
                         footer: Item {
                             width: saved.width
@@ -213,21 +282,26 @@ SurfaceDialog {
                         ActionButton {
                             visible: !dialog.wide && dialog.showsSelection
                             text: qsTr("Back")
-                            onClicked: dialog.history.deselect() // qmllint disable compiler
+                            onClicked: {
+                                dialog.answers.cancelResume(); // qmllint disable compiler
+                                dialog.history.deselect(); // qmllint disable compiler
+                            }
                         }
-                        Label {
+                        PanelState {
                             Layout.fillWidth: true
+                            Layout.fillHeight: true
                             visible: !dialog.history.savedAnswer.present
-                            text: dialog.history.loadingDetail ? qsTr("Loading saved answer…") : dialog.history.feedback || qsTr("Select an answer to view it.")
-                            textFormat: Text.PlainText
-                            color: Theme.muted
-                            wrapMode: Text.Wrap
+                            loading: dialog.history.loadingDetail
+                            message: loading ? qsTr("Loading saved answer…") : dialog.history.feedback || qsTr("Select an answer to view it.")
                         }
                         SavedAnswerDetail {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: dialog.history.savedAnswer.present
                             entry: dialog.history.savedAnswer
+                            answers: dialog.answers
+                            github: dialog.github
+                            sessionEntry: false
                             onTraceRequested: function (traceId) {
                                 dialog.openTrace(traceId);
                             }
@@ -242,6 +316,14 @@ SurfaceDialog {
 
                     Item {
                         Layout.fillHeight: true
+                    }
+                    BusyIndicator {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        running: dialog.history.loading && parent.visible
+                        visible: running
+                        Accessible.ignored: true
                     }
                     Label {
                         Layout.fillWidth: true

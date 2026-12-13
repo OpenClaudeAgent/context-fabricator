@@ -5,7 +5,7 @@ mod schedule;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{SqliteStore, trace};
-use crate::application::github::history::{Reopen, Reopened, Store};
+use crate::application::github::history::{Reopen, Reopened, ReopenedSources, Store};
 use crate::application::telemetry::TraceLink;
 use crate::domain::github::{
     Error,
@@ -178,10 +178,16 @@ impl Store for SqliteStore {
             parent,
             change,
             hunk,
+            include_sources,
         } = *selection;
         let connection = self.read().map_err(|_| Error::Storage)?;
-        let before = format!("$.changes[{change}].projection.hunks[{hunk}].before.blob");
-        let after = format!("$.changes[{change}].projection.hunks[{hunk}].after.blob");
+        let path = if include_sources {
+            format!("$.changes[{change}].change")
+        } else {
+            format!("$.changes[{change}].projection.hunks[{hunk}]")
+        };
+        let before = format!("{path}.before.blob");
+        let after = format!("{path}.after.blob");
         let row: Option<ReopenedRows> = connection.query_row(
             "SELECT e.document, b.bytes, a.bytes,
                     NOT coalesce(r.history AND r.verified AND r.contents_access
@@ -220,6 +226,7 @@ impl Store for SqliteStore {
         ] {
             match (anchor, bytes, side) {
                 (Some(anchor), Some(bytes), Some(side)) => hunks::reopen(anchor, bytes, side)?,
+                (None, _, _) if include_sources => {}
                 (None, None, _) => {}
                 _ => return Err(Error::Storage),
             }
@@ -230,10 +237,18 @@ impl Store for SqliteStore {
             .map_or_else(Vec::new, |(old, new)| {
                 hunks::adjacent(&change.projection, hunk, old, new)
             });
+        let sources = if include_sources && !retained {
+            let before = verified_source(change.change.before.as_ref(), old)?;
+            let after = verified_source(change.change.after.as_ref(), new)?;
+            after.map(|after| ReopenedSources { before, after })
+        } else {
+            None
+        };
         Ok(Some(Reopened {
             hunk: hunk.clone(),
             retained,
             adjacent,
+            sources,
         }))
     }
 
@@ -297,4 +312,24 @@ fn read_scope(connection: &Connection, id: i64) -> Result<Scope, Error> {
 
 fn storage(_: rusqlite::Error) -> Error {
     Error::Storage
+}
+
+fn verified_source(
+    selected: Option<&crate::domain::github::history::comparison::Side>,
+    bytes: Option<Vec<u8>>,
+) -> Result<Option<String>, Error> {
+    use crate::domain::github::history::comparison::{File, side};
+    match (selected, bytes) {
+        (Some(selected), Some(bytes)) => {
+            let file = File {
+                path: selected.path.clone(),
+                blob: selected.blob.clone(),
+                size: selected.bytes,
+                mode: selected.mode.clone(),
+            };
+            side(&file, bytes)?.text.map(Some).ok_or(Error::Storage)
+        }
+        (None, None) => Ok(None),
+        _ => Err(Error::Storage),
+    }
 }

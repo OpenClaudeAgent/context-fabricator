@@ -2,30 +2,12 @@
 
 use std::ops::Range;
 
-use tree_sitter::{Node, Parser, Tree};
+use tree_sitter::{Node, Tree};
 
-use super::super::quantities;
-
-fn parse(text: &str) -> Option<Tree> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .ok()?;
-    let tree = parser.parse(text, None)?;
-    (tree.root_node().descendant_count() <= 65_536).then_some(tree)
-}
-
-fn nodes(root: Node<'_>) -> Vec<Node<'_>> {
-    let mut pending = vec![root];
-    let mut result = Vec::new();
-    while let Some(node) = pending.pop() {
-        result.push(node);
-        let mut cursor = node.walk();
-        let children: Vec<_> = node.named_children(&mut cursor).collect();
-        pending.extend(children.into_iter().rev());
-    }
-    result
-}
+use super::super::{
+    quantities,
+    rust_syntax::{nodes, parse},
+};
 
 fn line_range(text: &str, offset: usize) -> Range<usize> {
     let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);

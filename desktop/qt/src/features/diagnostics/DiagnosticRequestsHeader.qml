@@ -104,30 +104,4 @@ ColumnLayout {
         color: Theme.statusWaiting
         wrapMode: Text.Wrap
     }
-    Label {
-        Layout.fillWidth: true
-        Layout.leftMargin: 10
-        visible: text !== ""
-        text: {
-            if (!header.feed.ready)
-                return qsTr("Requests Unavailable");
-            if (header.hasLatest || header.requests.pending || header.recordCount > 0 || header.feed.hasMore)
-                return "";
-            if (header.feed.busy)
-                return qsTr("Loading requests…");
-            if (header.feed.feedback === "")
-                return qsTr("No Answer Requests Yet");
-            return "";
-        }
-        color: Theme.muted
-        wrapMode: Text.Wrap
-    }
-    Label {
-        Layout.fillWidth: true
-        Layout.leftMargin: 10
-        visible: header.feed.ready && !header.feed.busy && !header.hasLatest && !header.requests.pending && header.recordCount === 0 && !header.feed.hasMore && header.feed.feedback === ""
-        text: qsTr("Send a question in Answers or run ctxfab ask.")
-        color: Theme.muted
-        wrapMode: Text.Wrap
-    }
 }

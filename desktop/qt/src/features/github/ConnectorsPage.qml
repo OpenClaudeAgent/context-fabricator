@@ -12,6 +12,11 @@ StackLayout {
     readonly property bool managing: currentIndex === 1
     readonly property bool managementVisible: visible && managing
 
+    function resumeAnswers(action: string, repository: string): void {
+        currentIndex = 1;
+        management.resumeAnswers(action, repository);
+    }
+
     currentIndex: 0
     onManagementVisibleChanged: github.setCollectionVisible(managementVisible) // qmllint disable compiler
 

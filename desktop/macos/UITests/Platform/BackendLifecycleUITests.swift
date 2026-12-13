@@ -31,7 +31,9 @@ final class BackendLifecycleUITests: XCTestCase {
       app.descendants(matching: .any).matching(identifier: "searchable-documents").firstMatch.exists
     )
     captureWindow("Overview", in: app)
-    app.buttons["Ask a question"].click()
+    let resume = app.buttons["Continue in Answers"]
+    XCTAssertTrue(resume.waitForExistence(timeout: 5))
+    resume.click()
     let question = app.textViews["answer-question"]
     let ask = app.buttons["Ask locally"]
     XCTAssertTrue(question.waitForExistence(timeout: 5))

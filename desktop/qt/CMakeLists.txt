@@ -66,6 +66,8 @@ set(app_sources ${app_directory}/AppLanguage.cpp ${app_directory}/AppLanguage.h)
 set(overview_sources ${overview_directory}/Overview.cpp ${overview_directory}/Overview.h)
 set(answers_sources
     ${answers_directory}/Answers.cpp ${answers_directory}/Answers.h
+    ${answers_directory}/AnswerResume.cpp
+    ${answers_directory}/AnswerSourceEntry.h
     ${answers_directory}/AnswerHistory.cpp ${answers_directory}/AnswerHistory.h
     ${answers_directory}/SavedAnswer.cpp ${answers_directory}/SavedAnswer.h
     ${answers_directory}/AnswerResult.cpp ${answers_directory}/AnswerResult.h)
@@ -74,6 +76,7 @@ set(preference_sources
     ${settings_directory}/HistoryPreferences.cpp ${settings_directory}/HistoryPreferences.h)
 set(model_sources
     ${models_directory}/ModelLibrary.cpp ${models_directory}/ModelLibrary.h
+    ${models_directory}/ModelLibraryCommands.cpp
     ${models_directory}/HubCatalog.cpp ${models_directory}/HubCatalog.h
     ${models_directory}/LibraryModel.cpp ${models_directory}/LibraryModel.h
     ${models_directory}/LibraryEntries.cpp ${models_directory}/LibraryEntries.h)
@@ -84,6 +87,8 @@ set(inference_control_sources
     ${models_directory}/EmbeddingProfiles.cpp ${models_directory}/EmbeddingProfiles.h)
 set(github_sources
     ${github_directory}/GitHubConnector.cpp ${github_directory}/GitHubConnector.h
+    ${github_directory}/GitHubConnectorCollection.cpp
+    ${github_directory}/GitHubConnectorRequest.h ${github_directory}/GitHubRepositoryPicker.cpp
     ${github_directory}/GitHubRepositoryEntry.cpp ${github_directory}/GitHubRepositoryEntry.h
     ${github_directory}/GitHubRepositoryList.cpp ${github_directory}/GitHubRepositoryList.h
     ${github_directory}/GitHubActionsActivity.cpp ${github_directory}/GitHubActionsActivity.h
@@ -114,7 +119,9 @@ set(telemetry_sources
 set(pipeline_sources
     ${pipeline_directory}/BenchmarkCatalog.cpp ${pipeline_directory}/BenchmarkCatalog.h
     ${pipeline_directory}/BenchmarkSources.cpp ${pipeline_directory}/BenchmarkSources.h
+    ${pipeline_directory}/PipelineExecution.cpp
     ${pipeline_directory}/PipelineInspector.cpp ${pipeline_directory}/PipelineInspector.h
+    ${pipeline_directory}/BenchmarkImport.cpp ${pipeline_directory}/BenchmarkImport.h
     ${pipeline_directory}/PipelineCorpusImport.cpp ${pipeline_directory}/PipelineConnectedSources.cpp)
 
 set(qml_sources
@@ -123,15 +130,19 @@ set(qml_sources
     ${ui_directory}/SurfaceGroup.qml ${ui_directory}/SurfaceDialog.qml ${ui_directory}/SurfaceDivider.qml
     ${ui_directory}/DialogActions.qml ${ui_directory}/ConfirmationDialog.qml
     ${ui_directory}/PageTitle.qml ${ui_directory}/StatusChip.qml ${ui_directory}/SurfaceInput.qml
+    ${ui_directory}/PanelState.qml
     ${ui_directory}/SegmentTab.qml
     ${ui_directory}/MetricRow.qml ${ui_directory}/LocalizedComboBox.qml
     ${overview_directory}/OverviewPage.qml
     ${answers_directory}/AnswersPage.qml ${answers_directory}/AnswerComposer.qml
-    ${answers_directory}/AnswerResultPanel.qml
+    ${answers_directory}/AnswerScopePicker.qml
+    ${answers_directory}/AnswerSourceFreshness.qml ${answers_directory}/AnswerSourceStatusRow.qml
+    ${answers_directory}/AnswerResultPanel.qml ${answers_directory}/AnswerCitations.qml
     ${answers_directory}/AnswerHistoryDialog.qml ${answers_directory}/SavedAnswerDetail.qml
     ${models_directory}/ModelLibraryDialog.qml ${models_directory}/LibraryModelSection.qml
     ${models_directory}/HubCatalogPage.qml
     ${models_directory}/InferenceSetupDialog.qml ${models_directory}/InferenceSetupReview.qml
+    ${models_directory}/InferenceSetupProgress.qml
     ${models_directory}/SetupModelSource.qml
     ${models_directory}/LibraryModelRow.qml ${models_directory}/LibrarySection.qml
     ${models_directory}/LocalRuntimeSection.qml ${models_directory}/EmbeddingIndexSection.qml
@@ -151,12 +162,14 @@ set(qml_sources
     ${diagnostics_directory}/TraceSpanDetail.qml ${diagnostics_directory}/TraceLogRow.qml
     ${diagnostics_directory}/TraceDetailsGroup.qml
     ${diagnostics_directory}/DiagnosticsPage.qml ${diagnostics_directory}/DiagnosticsSignalList.qml
+    ${diagnostics_directory}/DiagnosticTraceLookup.qml
     ${diagnostics_directory}/DiagnosticsStorage.qml ${diagnostics_directory}/DiagnosticLogsHeader.qml
     ${diagnostics_directory}/DiagnosticSignalRow.qml
     ${diagnostics_directory}/DiagnosticRequestsHeader.qml ${diagnostics_directory}/DiagnosticRequestRow.qml
     ${diagnostics_directory}/AnswerUsageHeader.qml ${diagnostics_directory}/AnswerUsageCard.qml
     ${pipeline_directory}/PipelineInspectorDialog.qml ${pipeline_directory}/PipelineBenchmarkPane.qml
     ${pipeline_directory}/PipelineDetailPane.qml ${pipeline_directory}/PipelineSourcePane.qml
+    ${pipeline_directory}/PipelineQuestionPicker.qml ${pipeline_directory}/PipelineWorkflowTable.qml
     ${github_directory}/GitHubCollectionSection.qml ${github_directory}/GitHubUsageDialog.qml)
 foreach(qml_source IN LISTS qml_sources)
     get_filename_component(resource_name "${qml_source}" NAME)
@@ -190,7 +203,8 @@ add_custom_target(ctxfab_qt_qmllint DEPENDS ctxfab_qt_ui_qmllint)
 
 if(BUILD_TESTING)
     find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
-    qt_add_executable(ctxfab_qt_window_tests ${app_directory}/main.cpp tests/WindowScenarios.cpp)
+    qt_add_executable(ctxfab_qt_window_tests
+        ${app_directory}/main.cpp ${app_directory}/Application.cpp tests/WindowScenarios.cpp)
     set_target_properties(ctxfab_qt_window_tests PROPERTIES EXCLUDE_FROM_ALL ON)
     target_link_libraries(ctxfab_qt_window_tests PRIVATE
         ctxfab_qt_options ctxfab_qt_ui ctxfab_qt_uiplugin Qt6::Test)

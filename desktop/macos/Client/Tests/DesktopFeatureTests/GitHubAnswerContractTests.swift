@@ -48,9 +48,11 @@ private func verifyBenchmarkRejectsOtherRevisionQuote(
   let review = try #require(answer.evidenceReview)
   #expect(review.reason == .citationsUnverified)
   let draft = try #require(review.pipeline?.draft)
-  #expect(draft.citations.map(\.quote) == ["Driftmarker waits 205 ms."])
+  #expect(draft.answer == "Driftmarker waits 205 ms.")
+  #expect(draft.citations.map(\.passage) == [1])
+  #expect(draft.citations.map(\.quote) == [""])
   let modelContext = try #require(answer.modelContext)
-  #expect(modelContext.sources.flatMap(\.parts).map(\.text) == ["Driftmarker waits 108 ms."])
+  #expect(modelContext.sources.flatMap(\.parts).map(\.text) == ["1: Driftmarker waits 108 ms."])
 }
 
 private func verifyBenchmarkAnswer(
@@ -62,7 +64,7 @@ private func verifyBenchmarkAnswer(
   #expect(response.answer.outcome == .answered)
   #expect(response.answer.text == expected)
   let modelContext = try #require(response.answer.modelContext)
-  #expect(modelContext.sources.flatMap(\.parts).map(\.text) == [expected])
+  #expect(modelContext.sources.flatMap(\.parts).map(\.text) == ["1: \(expected)"])
   let review = try #require(response.answer.evidenceReview)
   #expect(!review.candidates.isEmpty)
   #expect(review.candidates.allSatisfy { $0.revision == reference.revision })

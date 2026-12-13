@@ -1,11 +1,10 @@
 #include "GitHubConnector.h"
 
 #include "BackendSupervisor.h"
-#include "DefaultApi.h"
+#include "GitHubConnectorRequest.h"
+#include "Problem.h"
 
-#include <QDateTime>
 #include <QDesktopServices>
-#include <QSet>
 
 #include <algorithm>
 #include <limits>
@@ -50,6 +49,14 @@ Features selection(int value) {
     return features;
 }
 
+bool sameConfiguration(const openapi::GitHubConfiguredRepository &latest,
+                       const openapi::GitHubConfiguredRepository &current) {
+    return latest.getRepository().getFullName() == current.getRepository().getFullName() &&
+           latest.getBranch() == current.getBranch() &&
+           latest.getIntervalMinutes() == current.getIntervalMinutes() &&
+           flags(latest.getFeatures()) == flags(current.getFeatures());
+}
+
 } // namespace
 
 GitHubConnector::GitHubConnector(BackendSupervisor &backend) : backend_(backend) {
@@ -84,6 +91,17 @@ QString GitHubConnector::draftDataFeedback() const {
 GitHubUsage GitHubConnector::usage() const {
     const auto traffic = state_ ? state_->getTraffic() : openapi::GitHubTraffic{};
     return GitHubUsage(traffic, storage_.value_or(openapi::GitHubStorageBudget{}));
+}
+
+QList<GitHubRepositoryEntry> GitHubConnector::answerBranches() const {
+    QList<GitHubRepositoryEntry> branches;
+    for (int row = 0; row < repositoryList_.count(); ++row) {
+        const auto entry = repositoryList_.entryAt(row);
+        if (entry.branchFiles()) {
+            branches.append(entry);
+        }
+    }
+    return branches;
 }
 
 void GitHubConnector::updateRepositoryList() {
@@ -152,6 +170,7 @@ void GitHubConnector::backendChanged() {
     clearDraftData();
     busy_ = false;
     review_ = false;
+    repositorySsoRequired_ = false;
     collectionFeedback_.clear();
     clearBranches();
     clearDiscovery();
@@ -163,28 +182,20 @@ void GitHubConnector::backendChanged() {
     }
 }
 
-template <typename Payload, typename Handler>
-GitHubConnector::Api *GitHubConnector::begin(void (Api::*response)(Worker *, Payload),
-                                             ErrorSignal error, Handler handler,
-                                             ConflictHandling conflict) {
-    auto *api = beginCommand(error, conflict);
-    if (api) {
-        connect(api, response, this, [this, handler](const Worker *worker, const Payload &payload) {
-            if (worker->getHttpResponseCode() == 200 && payload.isValid()) {
-                handler(payload);
-            } else {
-                finish(QT_TR_NOOP("Invalid response from the backend"));
-            }
-        });
-    }
-    return api;
-}
-
 GitHubConnector::Api *GitHubConnector::beginCommand(ErrorSignal error, ConflictHandling conflict) {
     auto *api = startCommand();
     if (api) {
-        connect(api, error, this,
-                [this, conflict](const Worker *worker) { rejected(*worker, conflict); });
+        connect(api, error, this, [this, api, conflict](const Worker *worker) {
+            const auto code = openapi::Problem(QString::fromUtf8(worker->response)).getCode();
+            repositorySsoRequired_ = code == "github_sso_required";
+            if (repositorySsoRequired_ || code == "github_reconnect" ||
+                code == "github_revision_conflict") {
+                readCollectionState(*api, LocalApiRequest::rejection(
+                                              *worker, QT_TR_NOOP("Backend request failed")));
+            } else {
+                rejected(*worker, conflict);
+            }
+        });
     }
     return api;
 }
@@ -202,6 +213,7 @@ GitHubConnector::Api *GitHubConnector::startCommand(std::optional<int> timeoutMs
     auto *api = request_.begin(*session, timeoutMs);
     busy_ = true;
     feedback_.clear();
+    repositorySsoRequired_ = false;
     emit changed();
     return api;
 }
@@ -229,7 +241,15 @@ bool GitHubConnector::validState(const openapi::GitHubState &state) const {
            (!state_ || state.getRevision() >= state_->getRevision());
 }
 
+std::optional<Configured> GitHubConnector::draftBaseline() const {
+    if (!state_ || !draft_ || draft_->getRevision() != state_->getRevision()) {
+        return std::nullopt;
+    }
+    return configuredDraft();
+}
+
 void GitHubConnector::updateState(const openapi::GitHubState &state, DraftResult draft) {
+    const auto current = draftBaseline();
     state_ = state;
     collectionFeedback_.clear();
     if (draft == DraftResult::Close) {
@@ -237,6 +257,11 @@ void GitHubConnector::updateState(const openapi::GitHubState &state, DraftResult
         clearDraftData();
     } else if (draft == DraftResult::Verify && draft_) {
         draft_->setRevision(state.getRevision());
+    } else if (current) {
+        const auto latest = configuredDraft();
+        if (latest && sameConfiguration(*latest, *current)) {
+            draft_->setRevision(state.getRevision());
+        }
     }
     review_ = draft_ && draft_->getRevision() != state_->getRevision();
     if (credential() != Connected) {
@@ -248,7 +273,9 @@ void GitHubConnector::updateState(const openapi::GitHubState &state, DraftResult
 }
 
 void GitHubConnector::rejected(const Worker &worker, ConflictHandling conflict) {
-    if (conflict == ConflictHandling::ReviewDraft && worker.getHttpResponseCode() == 409 &&
+    if (conflict == ConflictHandling::ReviewDraft &&
+        openapi::Problem(QString::fromUtf8(worker.response)).getCode() ==
+            "github_revision_conflict" &&
         draft_) {
         review_ = true;
         finish(QT_TR_NOOP("GitHub settings changed. Review your edits before saving."));
@@ -270,196 +297,6 @@ void GitHubConnector::reload() {
             beginState(&Api::readGitHubStateSignalFull, &Api::readGitHubStateSignalErrorFull)) {
         api->readGitHubState();
         loadDraftData();
-    }
-}
-
-void GitHubConnector::setCollectionVisible(bool visible) {
-    if (collectionVisible_ == visible) {
-        return;
-    }
-    collectionVisible_ = visible;
-    if (visible) {
-        reload();
-    } else {
-        stopCollectionPoll();
-    }
-}
-
-void GitHubConnector::scheduleCollectionPoll() {
-    if (!collectionVisible_ || busy_ || !state_ || !collectionFeedback_.isEmpty()) {
-        return;
-    }
-    const auto now = QDateTime::currentMSecsSinceEpoch();
-    int delay = -1;
-    const auto repositories = state_->getRepositories();
-    for (const auto &repository : repositories) {
-        const int candidate = GitHubCollection(repository.getCodeCollection()).pollDelay(now);
-        if (candidate >= 0 && (delay < 0 || candidate < delay)) {
-            delay = candidate;
-        }
-    }
-    if (delay >= 0) {
-        collectionTimer_.start(delay);
-    }
-}
-
-void GitHubConnector::stopCollectionPoll() {
-    collectionTimer_.stop();
-    if (polling_) {
-        request_.cancel();
-        polling_ = false;
-    }
-}
-
-void GitHubConnector::pollCollection() {
-    const auto session = backend_.session();
-    if (!session) {
-        finishCollectionPoll(QT_TR_NOOP("Backend session unavailable"));
-        return;
-    }
-    auto *api = request_.begin(*session);
-    polling_ = true;
-    connect(api, &Api::readGitHubStateSignalFull, this,
-            [this](const Worker *worker, const openapi::GitHubState &state) {
-                if (worker->getHttpResponseCode() == 200 && validState(state)) {
-                    updateState(state, DraftResult::Preserve);
-                    finishCollectionPoll();
-                } else {
-                    finishCollectionPoll(QT_TR_NOOP("Invalid response from the backend"));
-                }
-            });
-    connect(api, &Api::readGitHubStateSignalErrorFull, this, [this](const Worker *worker) {
-        finishCollectionPoll(
-            LocalApiRequest::rejection(*worker, QT_TR_NOOP("Backend request failed")));
-    });
-    api->readGitHubState();
-}
-
-void GitHubConnector::finishCollectionPoll(const QString &feedback) {
-    stopCollectionPoll();
-    collectionFeedback_ = feedback;
-    scheduleCollectionPoll();
-    emit changed();
-}
-
-GitHubCollection GitHubConnector::draftCollection() const {
-    const auto repo = configuredDraft();
-    if (!repo) {
-        return {};
-    }
-    const auto features = repo->getFeatures();
-    return GitHubCollection(repo->getCodeCollection(),
-                            features.isCodeGraph() && !features.isCurrentCode());
-}
-
-bool GitHubConnector::canRefreshBranch() const {
-    if (credential() != Connected || review_ || !editing()) {
-        return false;
-    }
-    const auto repo = configured(draft_->getExpectedId());
-    if (!repo) {
-        return false;
-    }
-    if (repo->getCodeCollection().isCanRefresh()) {
-        return true;
-    }
-    const auto features = repo->getFeatures();
-    return draftDataPaused() && (features.isCurrentCode() || features.isCodeGraph()) &&
-           repo->getContents().getValue() == openapi::GitHubAccess::eGitHubAccess::AVAILABLE;
-}
-
-void GitHubConnector::refreshBranch() {
-    if (!canRefreshBranch()) {
-        return;
-    }
-    const auto id = draft_->getExpectedId();
-    if (auto *api = beginCommand(&Api::refreshGitHubCurrentCodeSignalErrorFull,
-                                 ConflictHandling::ReviewDraft)) {
-        draftDataRequest_.cancel();
-        connect(
-            api, &Api::refreshGitHubCurrentCodeSignalFull, this,
-            [this](const Worker *worker, const openapi::RefreshGitHubCurrentCode_200_response &) {
-                const openapi::GitHubState state(QString::fromUtf8(worker->response));
-                if (worker->getHttpResponseCode() != 202 || !validState(state)) {
-                    finish(QT_TR_NOOP("Invalid response from the backend"));
-                    return;
-                }
-                draftDataPaused_ = false;
-                draftDataFeedback_.clear();
-                updateState(state, DraftResult::Preserve);
-                finish();
-            });
-        api->refreshGitHubCurrentCode(id, true);
-    }
-}
-
-std::optional<Configured> GitHubConnector::graphRepository() const {
-    const auto repo = configuredDraft();
-    return repo && repo->getFeatures().isCodeGraph() ? repo : std::nullopt;
-}
-
-bool GitHubConnector::hasCommitHistory() const {
-    const auto repo = configuredDraft();
-    return repo && repo->getFeatures().isHistory();
-}
-
-bool GitHubConnector::canRefreshHistory() const {
-    const auto repo = configuredDraft();
-    return repo && repo->getFeatures().isHistory() && credential() == Connected &&
-           repo->isVerified() &&
-           repo->getContents().getValue() == openapi::GitHubAccess::eGitHubAccess::AVAILABLE;
-}
-
-QList<GitHubCollectionTraceLink> GitHubConnector::historyTraces() const {
-    const auto repo = configuredDraft();
-    return repo ? GitHubCollectionTraceLink::links(repo->getHistoryActivity())
-                : QList<GitHubCollectionTraceLink>{};
-}
-
-QList<GitHubCollectionTraceLink> GitHubConnector::actionsTraces() const {
-    const auto repo = configuredDraft();
-    return repo ? GitHubCollectionTraceLink::links(repo->getActionsActivity())
-                : QList<GitHubCollectionTraceLink>{};
-}
-
-void GitHubConnector::refreshHistory() {
-    if (!canRefreshHistory()) {
-        return;
-    }
-    const auto repo = *configuredDraft();
-    if (auto *api = startCommand(90000)) {
-        connect(api, &Api::refreshGitHubHistorySignalFull, this,
-                [this, api, branch = repo.getBranch()](const Worker *worker,
-                                                       const openapi::GitHubHistory &history) {
-                    const bool published = worker->getHttpResponseCode() == 200 &&
-                                           history.isValid() && history.getBranch() == branch;
-                    loadDraftData();
-                    readCollectionState(
-                        *api, published ? QT_TR_NOOP("Code history refreshed.")
-                                        : QT_TR_NOOP("Invalid response from the backend"));
-                });
-        connect(api, &Api::refreshGitHubHistorySignalErrorFull, this,
-                [this, api](const Worker *worker) {
-                    loadDraftData();
-                    readCollectionState(*api, LocalApiRequest::rejection(
-                                                  *worker, QT_TR_NOOP("Backend request failed")));
-                });
-        api->refreshGitHubHistory(repo.getRepository().getId());
-    }
-}
-
-bool GitHubConnector::canBrowseGraph() const { return graphRepository().has_value(); }
-
-void GitHubConnector::browseGraph() {
-    if (const auto repo = graphRepository(); repo && !busy_) {
-        const auto identity = repo->getRepository();
-        emit graphRequested(identity.getId(), identity.getFullName(), repo->getBranch());
-    }
-}
-
-void GitHubConnector::refreshGraphSource(const QString &branch) {
-    if (const auto repo = graphRepository(); repo && repo->getBranch() == branch) {
-        refreshBranch();
     }
 }
 
@@ -638,73 +475,6 @@ void GitHubConnector::disconnectAccount() {
     }
 }
 
-void GitHubConnector::clearDiscovery() {
-    discovered_.clear();
-    candidateList_.replace({});
-    candidatePage_ = 0;
-}
-
-void GitHubConnector::discover() {
-    if (credential() == Connected && !busy_) {
-        clearDiscovery();
-        loadCandidates(1);
-    }
-}
-
-void GitHubConnector::loadMoreCandidates() {
-    if (moreCandidates()) {
-        loadCandidates(candidatePage_);
-    }
-}
-
-void GitHubConnector::buildCandidateRows() {
-    QSet<qint64> configuredIds;
-    if (state_) {
-        for (const auto &item : state_->getRepositories()) {
-            configuredIds.insert(item.getRepository().getId());
-        }
-    }
-    QList<GitHubRepositoryEntry> entries;
-    for (const auto &repository : discovered_) {
-        if (!configuredIds.contains(repository.getId()) &&
-            repository.getFullName().contains(filter_, Qt::CaseInsensitive)) {
-            entries.append(GitHubRepositoryEntry(repository));
-        }
-    }
-    candidateList_.replace(std::move(entries));
-}
-
-void GitHubConnector::filterCandidates(const QString &filter) {
-    filter_ = filter.trimmed();
-    buildCandidateRows();
-    emit changed();
-}
-
-void GitHubConnector::loadCandidates(int page) {
-    auto *api = begin(
-        &Api::discoverGitHubRepositoriesSignalFull, &Api::discoverGitHubRepositoriesSignalErrorFull,
-        [this, page](const openapi::GitHubDiscovery &result) {
-            for (const auto &repository : result.getRepositories()) {
-                const auto duplicate = std::ranges::any_of(discovered_, [&](const auto &item) {
-                    return item.getId() == repository.getId();
-                });
-                if (!duplicate) {
-                    discovered_.append(repository);
-                }
-            }
-            candidatePage_ = result.getNextPage() > page ? result.getNextPage() : 0;
-            const auto traffic = result.getTraffic();
-            if (traffic.isValid()) {
-                state_->setTraffic(traffic);
-            }
-            buildCandidateRows();
-            finish();
-        });
-    if (api) {
-        api->discoverGitHubRepositories(page);
-    }
-}
-
 void GitHubConnector::createDraft(const QString &repository, const QString &branch, qint64 id) {
     const auto defaults = state_->getDefaults();
     draft_.emplace();
@@ -725,14 +495,6 @@ void GitHubConnector::createDraft(const QString &repository, const QString &bran
 void GitHubConnector::addRepository(const QString &repository) {
     if (credential() == Connected && !busy_) {
         createDraft(repository.trimmed(), {}, 0);
-        emit changed();
-    }
-}
-
-void GitHubConnector::chooseCandidate(int row) {
-    const auto candidate = candidateList_.entryAt(row);
-    if (credential() == Connected && !busy_ && candidate.id() > 0) {
-        createDraft(candidate.name(), candidate.branch(), 0);
         emit changed();
     }
 }
@@ -798,49 +560,6 @@ int GitHubConnector::minimumInterval() const {
 int GitHubConnector::maximumInterval() const {
     const auto bound = state_ ? state_->getDefaults().getRefreshInterval().getMaximumMinutes() : 0;
     return bound > 0 ? bound : DefaultMaximum;
-}
-
-void GitHubConnector::loadMoreBranches() {
-    if (editing() && credential() == Connected && !review_ && !busy_) {
-        loadBranches(branchPage_ > 0 ? branchPage_ : 1);
-    }
-}
-
-QStringList GitHubConnector::matchingBranches() const {
-    return branches_.filter(branchFilter_, Qt::CaseInsensitive);
-}
-
-void GitHubConnector::filterBranches(const QString &filter) {
-    branchFilter_ = filter.trimmed();
-    emit changed();
-}
-
-void GitHubConnector::clearBranches() {
-    branches_.clear();
-    branchFilter_.clear();
-    branchPage_ = 0;
-    branchesLoaded_ = false;
-}
-
-void GitHubConnector::loadBranches(int page) {
-    auto *api = begin(&Api::listGitHubRepositoryBranchesSignalFull,
-                      &Api::listGitHubRepositoryBranchesSignalErrorFull,
-                      [this, page](const openapi::GitHubBranchPage &result) {
-                          if (page == 1) {
-                              branches_.clear();
-                          }
-                          for (const auto &branch : result.getBranches()) {
-                              if (!branches_.contains(branch)) {
-                                  branches_.append(branch);
-                              }
-                          }
-                          branchPage_ = result.getNextPage() > page ? result.getNextPage() : 0;
-                          branchesLoaded_ = true;
-                          finish();
-                      });
-    if (api) {
-        api->listGitHubRepositoryBranches(draft_->getExpectedId(), state_->getRevision(), page);
-    }
 }
 
 void GitHubConnector::reviewDraft(const QString &repository, const QString &branch, int interval,

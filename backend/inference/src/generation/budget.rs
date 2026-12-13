@@ -52,6 +52,7 @@ impl Plan {
                 .rev()
                 .flat_map(|count| [(count, true), (count, false)])
                 .collect(),
+            Self::RankPrefixFirst(1) => vec![(1, true), (1, false)],
             Self::RankPrefixFirst(count) => (2..=count)
                 .rev()
                 .map(|count| (count, true))
@@ -62,13 +63,19 @@ impl Plan {
     }
 }
 
-pub(super) fn fit(
+pub(super) struct Admitted<T> {
+    pub payload: Value,
+    pub options: T,
+    pub preferred: bool,
+}
+
+pub(super) fn fit<T>(
     client: &Client,
     model: &str,
     cancelled: &AtomicBool,
     plan: Plan,
-    render: impl Fn(usize, bool) -> Option<Value>,
-) -> Result<(ContextBudget, Option<(Value, bool)>), GenerationError> {
+    render: impl Fn(usize, bool) -> Result<Option<(Value, T)>, GenerationError>,
+) -> Result<(ContextBudget, Option<Admitted<T>>), GenerationError> {
     let context = client.context_tokens(model)?;
     let limit = context
         .min(WORKER_CONTEXT_TOKENS)
@@ -84,7 +91,7 @@ pub(super) fn fit(
         return Ok((budget, None));
     }
     for (count, preferred) in plan.layouts() {
-        let Some(payload) = render(count, preferred) else {
+        let Some((payload, options)) = render(count, preferred)? else {
             continue;
         };
         let bytes = client.post("/v1/chat/completions/input_tokens", &payload)?;
@@ -97,7 +104,14 @@ pub(super) fn fit(
         if measured.input_tokens.get() <= limit {
             budget.admitted = count;
             budget.input_tokens = Some(measured.input_tokens);
-            return Ok((budget, Some((payload, preferred))));
+            return Ok((
+                budget,
+                Some(Admitted {
+                    payload,
+                    options,
+                    preferred,
+                }),
+            ));
         }
     }
     Ok((budget, None))

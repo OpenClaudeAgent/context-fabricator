@@ -47,14 +47,20 @@ struct BenchmarkWorkflowRow {
 
     Q_PROPERTY(QString key MEMBER key CONSTANT FINAL)
     Q_PROPERTY(QString title MEMBER title CONSTANT FINAL)
-    Q_PROPERTY(QString subtitle MEMBER subtitle CONSTANT FINAL)
+    Q_PROPERTY(QString repository MEMBER repository CONSTANT FINAL)
+    Q_PROPERTY(QString workflow MEMBER workflow CONSTANT FINAL)
+    Q_PROPERTY(QString runAttempt MEMBER runAttempt CONSTANT FINAL)
+    Q_PROPERTY(QString commit MEMBER commit CONSTANT FINAL)
     Q_PROPERTY(bool active MEMBER active CONSTANT FINAL)
     Q_PROPERTY(bool downloaded MEMBER downloaded CONSTANT FINAL)
 
   public:
     QString key;
     QString title;
-    QString subtitle;
+    QString repository;
+    QString workflow;
+    QString runAttempt;
+    QString commit;
     bool active = false;
     bool downloaded = false;
 };
@@ -65,7 +71,10 @@ class BenchmarkSources : public QObject {
     QML_UNCREATABLE("Provided by the pipeline inspector")
 
     Q_PROPERTY(QList<ctxfab::BenchmarkCorpusRow> corpora READ corpora NOTIFY changed FINAL)
-    Q_PROPERTY(QList<ctxfab::BenchmarkWorkflowRow> workflows READ workflows NOTIFY changed FINAL)
+    Q_PROPERTY(QList<ctxfab::BenchmarkWorkflowRow> recordedWorkflows READ recordedWorkflows NOTIFY
+                   changed FINAL)
+    Q_PROPERTY(QList<ctxfab::BenchmarkWorkflowRow> downloadedWorkflows READ downloadedWorkflows
+                   NOTIFY changed FINAL)
     Q_PROPERTY(QList<ctxfab::BenchmarkWorkflowRow> connectedWorkflows READ connectedWorkflows NOTIFY
                    changed FINAL)
     Q_PROPERTY(bool canActivateCorpora READ canActivateCorpora NOTIFY changed FINAL)
@@ -80,7 +89,8 @@ class BenchmarkSources : public QObject {
     explicit BenchmarkSources(BackendSupervisor &backend, QSettings &settings);
 
     [[nodiscard]] QList<ctxfab::BenchmarkCorpusRow> corpora() const;
-    [[nodiscard]] QList<ctxfab::BenchmarkWorkflowRow> workflows() const;
+    [[nodiscard]] QList<BenchmarkWorkflowRow> recordedWorkflows() const;
+    [[nodiscard]] QList<BenchmarkWorkflowRow> downloadedWorkflows() const;
     [[nodiscard]] QList<BenchmarkWorkflowRow> connectedWorkflows() const;
     [[nodiscard]] bool canActivateCorpora() const;
     [[nodiscard]] QString pendingCorpus() const { return pendingCorpus_; }

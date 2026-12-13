@@ -41,6 +41,11 @@ def examples(schema, session):
     invalid = check("PUT", "/v1/settings", 400, body={**settings, "diagnosticRetentionHours": 0})
     assert invalid["code"] == "invalid_settings"
 
+    invalid = check(
+        "GET", "/v1/answers/readiness", 400, query={"includeSearchableRepositories": "null"},
+    )
+    assert invalid["code"] == "invalid_query"
+
     storage = "/v1/github/storage"
     budget = check("GET", storage, 200)
     limit = 2 if budget["limitGb"] != 2 else 3

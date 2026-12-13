@@ -7,7 +7,10 @@ public struct Answers {
   struct AnswerRequest: Equatable {
     let id: UUID
     let question: String
+    var scope = Components.Schemas.AnswerHistoryScope()
+    var repositoryName: String?
     var cancelling = false
+    var phase: Components.Schemas.AnswerProgress.phasePayload = .preparing
     var purgedRepositories: Set<Int64> = []
     var keepsSessionQuestion = true
   }
@@ -15,7 +18,12 @@ public struct Answers {
   public struct SessionQuestion: Identifiable, Equatable, Sendable {
     public let id: String
     public let text: String
-    public let outcome: Components.Schemas.LocalAnswer.outcomePayload?
+    public let traceID: String?
+    public let scope: Components.Schemas.AnswerHistoryScope
+    public let repositoryName: String?
+    public let answer: Components.Schemas.LocalAnswer?
+    public let feedback: String?
+    public var outcome: Components.Schemas.LocalAnswer.outcomePayload? { answer?.outcome }
   }
 
   struct ModelRequest: Equatable {
@@ -47,13 +55,32 @@ public struct Answers {
     public internal(set) var answerFeedback: String?
     public internal(set) var answerTraceID: String?
     public internal(set) var sessionQuestions: [SessionQuestion] = []
+    public internal(set) var resume: Resume?
+    var readiness: Components.Schemas.AnswerReadiness?
+    var readinessScope: CodeSelection?
+    public internal(set) var readinessUnavailable = false
+    var sourceRefreshID: UUID?
+    public internal(set) var sourceRefreshFeedback: String?
+    public var sourceRefreshPending: Bool { sourceRefreshID != nil }
+
+    public var currentReadiness: Components.Schemas.AnswerReadiness? {
+      readinessScope == codeSelection ? readiness : nil
+    }
+
+    public var branchReadiness: Components.Schemas.AnswerReadiness? {
+      guard historySelection == nil, actionsSelection == nil else { return nil }
+      return currentReadiness
+    }
     public internal(set) var models: Components.Schemas.GenerationModels?
     public internal(set) var modelFeedback: String?
+    public internal(set) var modelFailureProfile: String?
     var answerRequest: AnswerRequest?
     var modelRequest: ModelRequest?
     var scopeNeedsSelection = false
 
     public var answerBusy: Bool { answerRequest != nil }
+    public var activeAnswerID: UUID? { answerRequest?.id }
+    public var answerPhase: Components.Schemas.AnswerProgress.phasePayload? { answerRequest?.phase }
     public var answerCancelling: Bool { answerRequest?.cancelling == true }
     public var loadingModel: String? { modelRequest?.profile }
     public var modelSwitching: Bool { loadingModel != nil }
@@ -73,22 +100,30 @@ public struct Answers {
 
     public var canAsk: Bool {
       !answerBusy && !historyBusy && !modelSwitching && !scopeUnavailable && activeModel != nil
+        && branchReadiness?.canAsk != false
         && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     mutating func discardSessionQuestions() {
       sessionQuestions.removeAll()
       answerRequest?.keepsSessionQuestion = false
+      resume = nil
     }
 
     fileprivate mutating func remember(
       _ request: AnswerRequest, traceID: String?,
-      outcome: Components.Schemas.LocalAnswer.outcomePayload?
+      answer: Components.Schemas.LocalAnswer?, feedback: String? = nil
     ) {
-      guard request.keepsSessionQuestion, let traceID, request.question.unicodeScalars.count <= 512
+      guard request.keepsSessionQuestion, answer != nil || traceID != nil,
+        request.question.unicodeScalars.count <= 512
       else { return }
-      sessionQuestions.removeAll { $0.id == traceID }
-      sessionQuestions.insert(.init(id: traceID, text: request.question, outcome: outcome), at: 0)
+      let id = traceID ?? request.id.uuidString
+      sessionQuestions.removeAll { $0.id == id }
+      sessionQuestions.insert(
+        .init(
+          id: id, text: request.question, traceID: traceID, scope: request.scope,
+          repositoryName: request.repositoryName, answer: answer, feedback: feedback),
+        at: 0)
       if sessionQuestions.count > 20 { sessionQuestions.removeLast() }
     }
   }
@@ -104,6 +139,7 @@ public struct Answers {
     case repositoriesFailed(String)
     case selectCode(CodeSelection?)
     case repositoryDataPurged(Int64)
+    case resume(ResumeAction)
     case refreshHistory(Int64)
     case historyLoaded(Int64, Components.Schemas.GitHubHistory)
     case prepareHistory(String)
@@ -114,15 +150,25 @@ public struct Answers {
     case ask
     case answered(UUID, AnswerResponse)
     case answerFailed(UUID, String, traceID: String?)
+    case readProgress(UUID)
+    case progressReceived(UUID, Components.Schemas.AnswerProgress.phasePayload)
     case cancelAnswer
     case cancelFailed(UUID, String)
+    case readReadiness
+    case readOverviewReadiness
+    case retrySource(CodeSelection)
+    case sourceRefreshFinished(UUID, CodeSelection?, String?)
+    case overviewReadinessFailed(CodeSelection?)
+    case readinessLoaded(CodeSelection?, Components.Schemas.AnswerReadiness)
     case loadModels
     case selectModel(String)
     case modelsLoaded(UUID, Components.Schemas.GenerationModels)
     case modelControlFailed(UUID, String)
   }
 
-  private enum Cancellation: Hashable { case models, repositories, history, actions }
+  private enum Cancellation: Hashable {
+    case models, repositories, history, actions, readiness, resume
+  }
 
   private let client: AnswersClient
   @Dependency(\.uuid) private var uuid
@@ -214,6 +260,8 @@ public struct Answers {
         return .none
       case .repositoryDataPurged(let id):
         return repositoryDataPurged(id, state: &state)
+      case .resume(let action):
+        return resume(action, state: &state)
       case .selectCode(let selection):
         guard !state.answerBusy, !state.historyBusy, !state.actionsBusy else { return .none }
         if let selection, !state.codeRepositories.contains(where: selection.matches) {
@@ -225,6 +273,9 @@ public struct Answers {
             || state.actionsSelection != nil
         else { return .none }
         state.codeSelection = selection
+        state.readiness = nil
+        state.readinessUnavailable = false
+        state.sourceRefreshFeedback = nil
         state.scopeNeedsSelection = false
         state.historySelection = nil
         state.actionsSelection = nil
@@ -296,6 +347,18 @@ public struct Answers {
         return .none
       case .ask:
         return ask(&state)
+      case .readProgress(let id):
+        guard state.activeAnswerID == id else { return .none }
+        return .run { [client] send in
+          // An answer can finish between polls. Its original request delivers the result.
+          if let progress = try? await client.readProgress(id) {
+            await send(.progressReceived(id, progress.phase))
+          }
+        }
+      case .progressReceived(let id, let phase):
+        guard state.activeAnswerID == id else { return .none }
+        state.answerRequest?.phase = phase
+        return .none
       case .answered(let id, let response):
         guard let request = state.answerRequest, request.id == id else { return .none }
         state.answerRequest = nil
@@ -306,14 +369,14 @@ public struct Answers {
         state.answer = response.answer
         state.answerTraceID = response.traceID
         state.answerFeedback = nil
-        state.remember(request, traceID: response.traceID, outcome: response.answer.outcome)
+        state.remember(request, traceID: response.traceID, answer: response.answer)
         return .none
       case .answerFailed(let id, let message, let traceID):
         guard let request = state.answerRequest, request.id == id else { return .none }
         state.answerRequest = nil
         state.answerFeedback = message
         state.answerTraceID = traceID
-        state.remember(request, traceID: traceID, outcome: nil)
+        state.remember(request, traceID: traceID, answer: nil, feedback: message)
         return .none
       case .cancelAnswer:
         return cancelAnswer(&state)
@@ -321,6 +384,60 @@ public struct Answers {
         guard state.answerRequest?.id == id, state.answerCancelling else { return .none }
         state.answerRequest?.cancelling = false
         state.answerFeedback = message
+        return .none
+      case .readReadiness, .readOverviewReadiness:
+        let includeSources = if case .readOverviewReadiness = action { true } else { false }
+        return .run { [client, selection = state.codeSelection] send in
+          do {
+            let readiness = try await client.readReadiness(selection, includeSources)
+            try Task.checkCancellation()
+            await send(.readinessLoaded(selection, readiness))
+          } catch {
+            if includeSources && !Task.isCancelled {
+              await send(.overviewReadinessFailed(selection))
+            }
+          }
+        }
+        .cancellable(id: Cancellation.readiness, cancelInFlight: true)
+      case .retrySource(let source):
+        guard state.sourceRefreshID == nil,
+          state.branchReadiness?.sourceFreshness?.sources.contains(where: {
+            $0.repository.id == source.repositoryId && $0.repository.branch == source.branch
+              && $0.canRetry
+          }) == true
+        else { return .none }
+        let id = uuid()
+        state.sourceRefreshID = id
+        state.sourceRefreshFeedback = nil
+        return .run { [client, scope = state.codeSelection] send in
+          do {
+            try await client.refreshSource(source.repositoryId)
+            await send(.sourceRefreshFinished(id, scope, nil))
+          } catch {
+            await send(.sourceRefreshFinished(id, scope, error.localizedDescription))
+          }
+        }
+      case .sourceRefreshFinished(let id, let scope, let feedback):
+        guard state.sourceRefreshID == id else { return .none }
+        state.sourceRefreshID = nil
+        if state.codeSelection == scope { state.sourceRefreshFeedback = feedback }
+        return .send(.readReadiness)
+      case .overviewReadinessFailed(let scope):
+        guard state.codeSelection == scope else { return .none }
+        state.readiness = nil
+        state.readinessUnavailable = true
+        return .none
+      case .readinessLoaded(let scope, let readiness):
+        guard state.codeSelection == scope else { return .none }
+        state.readinessUnavailable = false
+        state.readinessScope = scope
+        state.readiness = readiness
+        if readiness.searchableRepositories == nil && readiness.action == nil
+          && state.activeModel == nil
+          && state.models?.profiles.isEmpty != false && state.modelRequest == nil
+        {
+          return .send(.loadModels)
+        }
         return .none
       case .loadModels:
         guard !state.modelSwitching else { return .none }
@@ -334,11 +451,13 @@ public struct Answers {
         }
       case .modelsLoaded(let id, let models):
         guard state.modelRequest?.id == id else { return .none }
+        let selected = state.modelRequest?.profile != nil
         state.modelRequest = nil
         state.models = models
-        return .none
+        return selected ? .send(.readReadiness) : .none
       case .modelControlFailed(let id, let message):
         guard state.modelRequest?.id == id else { return .none }
+        state.modelFailureProfile = state.modelRequest?.profile
         state.modelRequest = nil
         state.modelFeedback = message
         return .none
@@ -394,7 +513,19 @@ public struct Answers {
   private func ask(_ state: inout State) -> EffectOf<Self> {
     guard state.canAsk else { return .none }
     let id = uuid()
-    state.answerRequest = .init(id: id, question: state.question)
+    let scope = Components.Schemas.AnswerHistoryScope(
+      repositoryId: state.actionsSelection?.repositoryId ?? state.historySelection?.repositoryId
+        ?? state.codeSelection?.repositoryId,
+      branch: state.actionsSelection?.branch ?? state.historySelection?.branch
+        ?? state.codeSelection?.branch,
+      historyCommit: state.historySelection?.child,
+      actionsRunId: state.actionsSelection?.runId,
+      actionsRunAttempt: state.actionsSelection?.attempt)
+    let repository =
+      (state.codeRepositories + state.historyRepositories + state.actionsRepositories)
+      .first { $0.repository.id == scope.repositoryId }?.repository.fullName
+    state.answerRequest = .init(
+      id: id, question: state.question, scope: scope, repositoryName: repository)
     state.answer = nil
     state.answerFeedback = nil
     state.answerTraceID = nil
@@ -423,6 +554,98 @@ public struct Answers {
     }
   }
 
+  private func resume(_ action: ResumeAction, state: inout State) -> EffectOf<Self> {
+    switch action {
+    case .prepare(let question, let scope):
+      guard !state.answerBusy, !state.historyBusy, !state.actionsBusy else { return .none }
+      return checkResume(question, scope: scope, approvedDraft: nil, state: &state)
+    case .chooseSource(let source):
+      guard let resume = state.resume, case .chooseSource(let alternatives) = resume.phase,
+        source.map({ chosen in
+          alternatives.contains { $0.id == chosen.repositoryId && $0.branch == chosen.branch }
+        }) != false
+      else { return .none }
+      return checkResume(
+        resume.question, scope: .init(repositoryId: source?.repositoryId, branch: source?.branch),
+        approvedDraft: nil, state: &state)
+    case .replaceDraft:
+      guard let resume = state.resume, resume.phase == .confirm else { return .none }
+      return checkResume(
+        resume.question, scope: resume.scope, approvedDraft: state.question, state: &state)
+    case .cancel:
+      state.resume = nil
+      return .cancel(id: Cancellation.resume)
+    case .failed(let id, let message):
+      guard state.resume?.id == id else { return .none }
+      state.resume?.phase = .failed(message)
+      return .none
+    case .resolved(let id, let resolved):
+      return applyResume(id, resolved: resolved, state: &state)
+    }
+  }
+
+  private func applyResume(
+    _ id: UUID, resolved: Components.Schemas.AnswerHistoryResumeScope, state: inout State
+  ) -> EffectOf<Self> {
+    guard let resume = state.resume, resume.id == id, !state.answerBusy,
+      !state.historyBusy, !state.actionsBusy
+    else { return .none }
+    guard resolved.available else {
+      state.resume?.phase = .chooseSource(resolved.alternatives)
+      return .none
+    }
+    if !state.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      state.question != resume.question, state.question != resume.approvedDraft
+    {
+      state.resume?.phase = .confirm
+      return .none
+    }
+    state.question = resume.question
+    state.codeSelection = nil
+    state.historySelection = nil
+    state.actionsSelection = nil
+    state.actionsSnapshot = nil
+    if let repository = resolved.repository {
+      if let child = resume.scope.historyCommit {
+        state.historySelection = .init(
+          repositoryId: repository.id, branch: repository.branch, child: child)
+      } else if let run = resume.scope.actionsRunId, let attempt = resume.scope.actionsRunAttempt {
+        state.actionsSelection = .init(
+          repositoryId: repository.id, branch: repository.branch, runId: run, attempt: attempt)
+      } else {
+        state.codeSelection = .init(repositoryId: repository.id, branch: repository.branch)
+      }
+    }
+    state.scopeNeedsSelection = false
+    state.readiness = nil
+    state.readinessUnavailable = false
+    state.sourceRefreshFeedback = nil
+    state.answer = nil
+    state.answerFeedback = nil
+    state.answerTraceID = nil
+    state.resume?.phase = .applied
+    return .merge(.send(.loadRepositories), .send(.readReadiness))
+  }
+
+  private func checkResume(
+    _ question: String, scope: Components.Schemas.AnswerHistoryScope, approvedDraft: String?,
+    state: inout State
+  ) -> EffectOf<Self> {
+    let id = uuid()
+    state.resume = .init(
+      id: id, question: question, scope: scope, approvedDraft: approvedDraft, phase: .checking)
+    return .run { [client] send in
+      do {
+        let resolved = try await client.resolveHistoryScope(scope)
+        try Task.checkCancellation()
+        await send(.resume(.resolved(id, resolved)))
+      } catch {
+        if !Task.isCancelled { await send(.resume(.failed(id, error.localizedDescription))) }
+      }
+    }
+    .cancellable(id: Cancellation.resume, cancelInFlight: true)
+  }
+
   private func cancelAnswer(_ state: inout State) -> EffectOf<Self> {
     guard let id = state.answerRequest?.id, !state.answerCancelling else { return .none }
     state.answerRequest?.cancelling = true
@@ -442,6 +665,7 @@ public struct Answers {
     let id = uuid()
     state.modelRequest = .init(id: id, profile: profile)
     state.modelFeedback = nil
+    state.modelFailureProfile = nil
     return .run { send in
       do {
         let models = try await operation()

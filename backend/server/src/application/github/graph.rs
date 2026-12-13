@@ -64,7 +64,7 @@ pub struct Root {
     pub limited_files: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub name: String,

@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::RetrievalError;
 use crate::application::{CodeScope, SearchHit};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub state: &'static str,

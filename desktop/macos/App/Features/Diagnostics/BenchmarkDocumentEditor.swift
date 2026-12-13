@@ -6,7 +6,7 @@ struct BenchmarkDocumentEditor: View {
   @State private var text = ""
   @State private var feedback: String?
 
-  let add: (PipelineBenchmark.Document) throws -> Void
+  let add: (PipelineBenchmark.Document) -> String?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -27,12 +27,9 @@ struct BenchmarkDocumentEditor: View {
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Button("Add") {
-          do {
-            try add(.init(path: path.trimmingCharacters(in: .whitespacesAndNewlines), text: text))
-            dismiss()
-          } catch {
-            feedback = error.localizedDescription
-          }
+          feedback = add(
+            .init(path: path.trimmingCharacters(in: .whitespacesAndNewlines), text: text))
+          if feedback == nil { dismiss() }
         }
         .buttonStyle(.borderedProminent)
         .accessibilityIdentifier("benchmark-add-document")

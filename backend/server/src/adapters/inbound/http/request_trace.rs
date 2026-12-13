@@ -53,7 +53,7 @@ pub(super) async fn observe(State(api): State<Api>, mut request: Request, next: 
     let route = route.as_ref().map(MatchedPath::as_str);
     let method = method_name(request.method());
     let trace = match &api.telemetry {
-        Some(telemetry) if !reads_telemetry(method, route) => {
+        Some(telemetry) if !reads_status(method, route) => {
             let mut span = telemetry.start(stage(method, route), None);
             span.http_request(method, route);
             span.client_kind(
@@ -99,7 +99,7 @@ pub(super) async fn observe(State(api): State<Api>, mut request: Request, next: 
     traced(response, span)
 }
 
-fn reads_telemetry(method: &str, route: Option<&str>) -> bool {
+fn reads_status(method: &str, route: Option<&str>) -> bool {
     matches!(method, "GET" | "HEAD")
         && matches!(
             route,
@@ -108,6 +108,7 @@ fn reads_telemetry(method: &str, route: Option<&str>) -> bool {
                     | "/v1/telemetry/logs"
                     | "/v1/telemetry/traces/{traceId}"
                     | "/v1/telemetry/answer-usage"
+                    | "/v1/answers/{requestId}"
             )
         )
 }

@@ -18,8 +18,10 @@ def argument(name):
 model = Path(argument("--model"))
 secret = "Bearer " + Path(argument("--api-key-file")).read_text().strip()
 alias = argument("--alias")
-if model.read_bytes().startswith(b"fixture model boot failure"):
-    sys.exit(9)
+failure_header = b"fixture model boot failure"
+with model.open("rb") as weights:
+    if weights.read(len(failure_header)) == failure_header:
+        sys.exit(9)
 model.with_suffix(".worker-pid").write_text(str(os.getpid()))
 startup_gate = model.with_suffix(".startup-gate")
 if startup_gate.is_file():
@@ -76,6 +78,16 @@ class Worker(BaseHTTPRequestHandler):
             return
         prompt = json.loads(payload["messages"][1]["content"])
         question = prompt["question"]
+        if instructions.startswith("Review a repository answer") and "Inspect finding review" in question:
+            if self.path == "/v1/chat/completions/input_tokens":
+                self.reply({"input_tokens": 1024})
+                return
+            supported = prompt["candidate"] != "The value is red."
+            decision = {"facts": [{"fact": "requested value", "status": "supported" if supported else "unproven", "evidence": 1}], "extraError": False}
+            self.reply({"model": alias, "choices": [{
+                "finish_reason": "stop", "message": {"content": json.dumps(decision)},
+            }]})
+            return
         if self.path == "/v1/chat/completions/input_tokens":
             size = 1_024
             if question.startswith("History context tight") and "changes" in prompt:
@@ -129,16 +141,47 @@ class Worker(BaseHTTPRequestHandler):
                     time.sleep(0.025)
             else:
                 time.sleep(30 if question.startswith("Hold") else 0.8)
+        findings_mode = "findings" in payload.get("response_format", {}).get("schema", {}).get("properties", {})
+        line_mode = findings_mode or "inclusive startLine and endLine" in instructions
+        if line_mode:
+            for passage in prompt["passages"]:
+                passage["text"] = "\n".join(line.partition(": ")[2] for line in passage["text"].splitlines())
         if question.startswith("Quel délai de règlement"):
             draft = settlement_draft(prompt, "analysis field" in instructions)
         else:
             draft = draft_for(prompt)
+        if "Inspect finding review" in question and not findings_mode:
+            draft["answer"] = "The value is red."
+        if question == "Repair the cooldown citation":
+            quote = ("The current outbound retry cooldown is exactly 47 seconds."
+                     if "previous draft" in instructions.lower() else "The verified cooldown is 47 seconds.")
+            draft = {"answer": "The current cooldown is 47 seconds.",
+                     "citations": [{"passage": 1, "quote": quote}]}
+        if question == "Truncate the cooldown answer":
+            self.reply({"model": alias, "choices": [{
+                "finish_reason": "length", "message": {"content": "{\"answer\":"},
+            }]})
+            return
         if question.startswith("Uncited"):
             draft["citations"] = []
         if question.startswith("Budget dropped"):
             draft["citations"][0]["passage"] = 2
         if question.startswith("Bad"):
             draft = {"answer": 1234, "citations": []}
+        if line_mode:
+            for citation in draft.get("citations", []):
+                passage = next((p for p in prompt["passages"] if p["id"] == citation["passage"]), None)
+                quote = citation.pop("quote")
+                start = end = 0
+                if passage and quote in passage["text"]:
+                    offset = passage["text"].index(quote)
+                    start = passage["source"]["startLine"] + passage["text"][:offset].count("\n")
+                    end = start + quote.count("\n")
+                citation.update(startLine=start, endLine=end)
+        if findings_mode:
+            draft = {"findings": [
+                {**citation, "statement": draft["answer"]} for citation in draft.get("citations", [])
+            ]}
         self.reply({"model": alias, "choices": [{
             "finish_reason": "stop", "message": {"content": json.dumps(draft)}
         }], "timings": {
@@ -172,6 +215,45 @@ def settlement_draft(prompt, linked):
 
 def draft_for(prompt):
     question = prompt["question"]
+    if question.startswith("What did adding ") and "fixture" in question:
+        symbol = question.split("`")[1]
+        quotes = {"resolve_stage": "return await queue.next(\n        queue.default_options,\n    )",
+                  "wrap_payload": "yield source.payload;",
+                  "render_panel": "return <header>{title}</header>;"}
+        quote = quotes[symbol]
+        passage = next(item for item in prompt["passages"] if quote in item["text"])
+        selection = quote
+        if "forge" in question:
+            selection = "fictional result"
+        if "other code" in question:
+            selection = "run_stage()"
+        if "combined range" in question:
+            start = passage["text"].index("async def resolve_stage(")
+            end = passage["text"].index(quote) + len(quote)
+            selection = passage["text"][start:end]
+        signature = "async def resolve_stage(\n    queue,\n):"
+        citations = [{"passage": passage["id"], "quote": selection}]
+        if "separate ranges" in question:
+            citations.insert(0, {"passage": passage["id"], "quote": signature})
+        if "signature only" in question:
+            citations[0]["quote"] = signature
+        return {"answer": quote, "citations": citations}
+    if question == "Where is paced_source_fixture defined?":
+        anchor = next((passage for passage in prompt["passages"]
+                       if "fn paced_source_fixture()" in passage["text"]), None)
+        if anchor is None:
+            return {"answer": "", "citations": []}
+        quote = next(line.strip() for line in anchor["text"].splitlines()
+                     if "fn paced_source_fixture()" in line)
+        return {"answer": f"It is defined in {anchor['source']['path']}.",
+                "citations": [{"passage": anchor["id"], "quote": quote}]}
+    if question == "Where is newly_collected_fixture defined?":
+        quote = "fn newly_collected_fixture() {}"
+        anchor = next((passage for passage in prompt["passages"] if quote in passage["text"]), None)
+        if anchor is None:
+            return {"answer": "", "citations": []}
+        return {"answer": "It is defined in src/z-new.rs.",
+                "citations": [{"passage": anchor["id"], "quote": quote}]}
     if question.startswith("Pack "):
         quote = ('const COLOR: &str = "crème brûlée";' if "fallback" not in question
                  else "// violet packing fallback subset.")

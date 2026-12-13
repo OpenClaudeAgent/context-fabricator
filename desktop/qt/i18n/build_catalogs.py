@@ -9,6 +9,11 @@ from pathlib import Path
 
 
 SWIFT_FORMATS = {
+    "Files collected: %1": "Files collected: %lld",
+    "Proposed citation · slot %1": "Proposed citation · slot %lld",
+    "%1 of %2 questions completed": "%lld of %lld questions completed",
+    "Indexing embeddings · %1 of %2 passages": "Indexing embeddings · %lld of %lld passages",
+    "Could not stop the run: %1": "Could not stop the run: %@",
     "%1 · Recommended · %2": "%@ · Recommended · %@",
     "After · %1 @ %2": "After · %@ @ %@",
     "Before · %1 @ %2": "Before · %@ @ %@",

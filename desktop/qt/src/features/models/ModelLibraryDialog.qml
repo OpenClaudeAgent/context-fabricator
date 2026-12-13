@@ -8,6 +8,7 @@ SurfaceDialog {
     id: dialog
 
     required property ModelLibrary library
+    required property Answers answers
     required property HubCatalog hub
     required property LocalRuntime runtime
     required property EmbeddingIndex embeddingIndex
@@ -27,6 +28,7 @@ SurfaceDialog {
 
     onOpened: {
         embeddingIndex.setObserved(true); // qmllint disable compiler
+        answers.refreshModels(); // qmllint disable compiler
     }
     onClosed: {
         hub.close(); // qmllint disable compiler
@@ -166,10 +168,13 @@ SurfaceDialog {
                 width: scroll.availableWidth
                 spacing: Theme.gap
 
-                Label {
+                PanelState {
                     Layout.fillWidth: true
-                    visible: text !== ""
-                    text: {
+                    objectName: "modelLibraryInitialState"
+                    Layout.preferredHeight: Math.max(96, scroll.availableHeight * 0.55)
+                    visible: message !== ""
+                    loading: dialog.library.ready && !dialog.library.catalogReady && dialog.library.catalogFeedback === ""
+                    message: {
                         if (!dialog.library.ready)
                             return qsTr("Backend session unavailable");
                         if (dialog.library.catalogFeedback !== "")
@@ -178,8 +183,6 @@ SurfaceDialog {
                             return qsTr("Loading the model library");
                         return "";
                     }
-                    color: Theme.muted
-                    wrapMode: Text.Wrap
                 }
 
                 LibraryModelSection {
@@ -187,6 +190,7 @@ SurfaceDialog {
                     visible: dialog.library.catalogReady && entries.count > 0
                     title: qsTr("Downloads")
                     library: dialog.library
+                    answers: dialog.answers
                     entries: dialog.library.downloads
                     onDiscardRequested: function (candidate) {
                         discard.candidate = candidate;
@@ -194,10 +198,12 @@ SurfaceDialog {
                     }
                 }
 
-                Label {
+                PanelState {
                     Layout.fillWidth: true
-                    visible: dialog.library.catalogReady && text !== ""
-                    text: {
+                    objectName: "modelLibraryEmptyState"
+                    Layout.preferredHeight: Math.max(96, scroll.availableHeight * 0.45)
+                    visible: dialog.library.catalogReady && message !== ""
+                    message: {
                         if (dialog.library.empty)
                             return qsTr("No models are available.");
                         const count = dialog.library.answerModels.count + dialog.library.embeddingModels.count + dialog.library.otherModels.count + dialog.library.downloads.count;
@@ -205,8 +211,6 @@ SurfaceDialog {
                             return qsTr("No catalog models match your search.");
                         return "";
                     }
-                    color: Theme.muted
-                    wrapMode: Text.Wrap
                 }
 
                 LibraryModelSection {
@@ -214,6 +218,7 @@ SurfaceDialog {
                     visible: dialog.library.catalogReady && entries.count > 0
                     title: qsTr("Answer models")
                     library: dialog.library
+                    answers: dialog.answers
                     entries: dialog.library.answerModels
                 }
 
@@ -222,6 +227,7 @@ SurfaceDialog {
                     visible: dialog.library.catalogReady && entries.count > 0
                     title: qsTr("Embedding models")
                     library: dialog.library
+                    answers: dialog.answers
                     entries: dialog.library.embeddingModels
                 }
 
@@ -230,6 +236,7 @@ SurfaceDialog {
                     visible: dialog.library.catalogReady && entries.count > 0
                     title: qsTr("Available models")
                     library: dialog.library
+                    answers: dialog.answers
                     entries: dialog.library.otherModels
                 }
 

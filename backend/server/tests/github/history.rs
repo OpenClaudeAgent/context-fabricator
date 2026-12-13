@@ -503,7 +503,8 @@ async fn materialized_evidence_is_immutable_scoped_and_durable() -> Result<(), B
                 child: &child,
                 parent: Some(&"a".repeat(40)),
                 change: index,
-                hunk: 0
+                hunk: 0,
+                include_sources: false,
             })?
             .is_none()
     );
@@ -515,7 +516,8 @@ async fn materialized_evidence_is_immutable_scoped_and_durable() -> Result<(), B
                 child: &child,
                 parent: Some(&"e".repeat(40)),
                 change: index,
-                hunk: 0
+                hunk: 0,
+                include_sources: false,
             })?
             .is_none()
     );
@@ -527,6 +529,7 @@ async fn materialized_evidence_is_immutable_scoped_and_durable() -> Result<(), B
             parent: Some(&"a".repeat(40)),
             change: index,
             hunk: 0,
+            include_sources: false,
         })?
         .ok_or("reopen")?;
     assert!(!reopened.retained);
@@ -552,7 +555,8 @@ async fn materialized_evidence_is_immutable_scoped_and_durable() -> Result<(), B
                 child: &child,
                 parent: Some(&"a".repeat(40)),
                 change: index,
-                hunk: 0
+                hunk: 0,
+                include_sources: false,
             })
             .is_err()
     );

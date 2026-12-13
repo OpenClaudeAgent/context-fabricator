@@ -14,7 +14,26 @@ QString date(qint64 msecs) {
 
 QString HistorySummary::completedAt() const { return date(entry_.getCompletedAtMs()); }
 
-QString SavedAnswer::completedAt() const { return date(entry_.getCompletedAtMs()); }
+SavedAnswer::SavedAnswer(const QString &question, const QString &trace,
+                         const openapi::AnswerHistoryScope &scope, const QString &repositoryName,
+                         const AnswerResult &result, const QString &feedback)
+    : repositoryName_(repositoryName), feedback_(feedback) {
+    entry_.setQuestion(question);
+    entry_.setScope(scope);
+    if (!trace.isEmpty())
+        entry_.setTraceId(trace);
+    if (result.present())
+        entry_.setAnswer(result.payload());
+}
+
+QString SavedAnswer::completedAt() const {
+    return entry_.is_completed_at_ms_Set() ? date(entry_.getCompletedAtMs()) : QString{};
+}
+
+QString SavedAnswer::repositoryId() const {
+    const auto scope = entry_.getScope();
+    return scope.is_repository_id_Set() ? QString::number(scope.getRepositoryId()) : QString{};
+}
 
 qint64 SavedAnswer::expiresAtMs(int retentionDays) const {
     constexpr qint64 MillisecondsPerDay = 86'400'000;

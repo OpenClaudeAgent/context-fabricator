@@ -7,7 +7,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ctxfab_inference::supervisor::Runtime;
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -105,10 +104,19 @@ struct Installation {
     error: Option<&'static str>,
 }
 
+/// Availability and publication of the worker used by this session.
+pub trait RuntimePublication: Send + Sync {
+    fn is_available(&self) -> bool;
+
+    /// # Errors
+    /// Returns the candidate path when the runtime rejects publication.
+    fn publish(&self, binary: PathBuf) -> Result<(), PathBuf>;
+}
+
 pub struct RuntimeSetup {
     source: Source,
     engine: Option<RuntimeEngine>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<dyn RuntimePublication>,
     installation: Mutex<Installation>,
     published: Box<dyn Fn() + Send + Sync>,
     closing: watch::Sender<bool>,
@@ -124,14 +132,14 @@ impl RuntimeSetup {
     #[must_use]
     pub fn new(
         package: Box<dyn Package>,
-        runtime: Arc<Runtime>,
+        runtime: Arc<dyn RuntimePublication>,
         published: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         Self::with_source(Source::Archive(package), runtime, published)
     }
 
     #[must_use]
-    pub fn bundled(runtime: Arc<Runtime>, manifest_sha256: String) -> Self {
+    pub fn bundled(runtime: Arc<dyn RuntimePublication>, manifest_sha256: String) -> Self {
         Self::with_source(Source::Bundled(manifest_sha256), runtime, || {})
     }
 
@@ -143,7 +151,7 @@ impl RuntimeSetup {
 
     fn with_source(
         source: Source,
-        runtime: Arc<Runtime>,
+        runtime: Arc<dyn RuntimePublication>,
         published: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let phase = if runtime.is_available() {

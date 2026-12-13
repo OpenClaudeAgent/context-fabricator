@@ -43,7 +43,7 @@ def rank_case(search, reopen, case):
         started = time.monotonic()
         hits = search(case["query"], mode, "main")
         elapsed[mode] = round((time.monotonic() - started) * 1000, 3)
-        assert len(hits) <= 20
+        assert len(hits) <= 50
         ranked[mode] = []
         for hit in hits:
             assert hit["kind"] == "current"
@@ -56,7 +56,7 @@ def rank_case(search, reopen, case):
                 relevant.add(key)
         assert len(set(ranked[mode])) == len(ranked[mode])
     lexical, dense = ranked["bm25"], ranked["semantic"]
-    equal = fuse(lexical, dense, 1)[:20]
+    equal = fuse(lexical, dense, 1)[:50]
     expected = equal
     if case["language"] != "identifier":
         expected = fuse(lexical, dense, 1.25)
@@ -64,7 +64,7 @@ def rank_case(search, reopen, case):
             position = expected.index(lexical[0])
             if position >= 5:
                 expected.insert(4, expected.pop(position))
-        expected = expected[:20]
+        expected = expected[:50]
     assert expected == ranked["hybrid"], case["id"]
     ranked[FUSION_MODE] = equal
     return [
@@ -104,7 +104,7 @@ def evaluate(search, reopen, source, cases=None):
             summary[mode][language] = {
                 "queries": len(ranks),
                 "hitsAt5": sum(0 < rank <= 5 for rank in ranks),
-                "hitsAt20": sum(rank > 0 for rank in ranks),
-                "mrrAt20": round(mean(1 / rank if rank else 0 for rank in ranks), 4),
+                "hitsAt20": sum(0 < rank <= 20 for rank in ranks),
+                "mrrAt20": round(mean(1 / rank if 0 < rank <= 20 else 0 for rank in ranks), 4),
             }
     return {"summary": summary, "rankings": results, "emptyUnindexedBranchModes": list(MODES)}

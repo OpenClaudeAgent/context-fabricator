@@ -16,7 +16,7 @@ pub struct File {
     pub mode: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Side {
     pub path: String,
@@ -27,7 +27,7 @@ pub struct Side {
     pub coverage: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     pub kind: String,

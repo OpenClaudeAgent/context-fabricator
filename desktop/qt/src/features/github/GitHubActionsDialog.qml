@@ -43,20 +43,6 @@ SurfaceDialog {
             wrapMode: Text.Wrap
         }
         Label {
-            Layout.fillWidth: true
-            visible: dialog.activity.busy && !dialog.activity.hasSnapshot
-            text: qsTr("Loading Actions…")
-            wrapMode: Text.WordWrap
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0 && !dialog.activity.busy
-            text: dialog.availabilityMessage()
-            color: Theme.muted
-            wrapMode: Text.WordWrap
-        }
-
-        Label {
             visible: dialog.activity.hasSnapshot
             text: qsTr("Workflows")
             font.weight: Font.DemiBold
@@ -91,12 +77,13 @@ SurfaceDialog {
                 color: Theme.muted
             }
         }
-        Label {
+        PanelState {
             Layout.fillWidth: true
-            visible: dialog.activity.hasSnapshot && attemptsView.count === 0
-            text: qsTr("There are no observed runs for this selection.")
-            color: Theme.muted
-            wrapMode: Text.WordWrap
+            Layout.fillHeight: true
+            visible: message !== ""
+            objectName: "githubActionsState"
+            loading: dialog.activity.busy && !dialog.activity.hasSnapshot
+            message: loading ? qsTr("Loading Actions…") : !dialog.activity.hasSnapshot ? dialog.availabilityMessage() : attemptsView.count === 0 ? qsTr("There are no observed runs for this selection.") : ""
         }
         ListView {
             id: attemptsView
@@ -105,6 +92,7 @@ SurfaceDialog {
             Layout.fillHeight: true
             clip: true
             spacing: 8
+            visible: count > 0
             model: dialog.activity.runs
             ScrollBar.vertical: ScrollBar {
                 id: attemptsScroll

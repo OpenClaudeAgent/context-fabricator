@@ -2,7 +2,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
 use serde::Deserialize;
 
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::application::{
     Failure,
-    answer_history::{Entry, Journal, Settings},
+    answer_history::{Entry, Journal, Scope, Settings, resume_scope},
 };
 use crate::runtime::clock::Clock;
 
@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<Api> {
         .route("/v1/answer-history", get(list).delete(clear))
         .route("/v1/answer-history/{id}", get(detail))
         .route("/v1/answer-history/by-trace/{traceId}", get(by_trace))
+        .route("/v1/answer-history/resume", post(resume))
         .route("/v1/answer-history/settings", get(settings).put(update))
         .layer(middleware::map_response(
             |mut response: Response| async move {
@@ -31,6 +32,18 @@ pub(super) fn routes() -> Router<Api> {
                 response
             },
         ))
+}
+
+async fn resume(State(api): State<Api>, input: Result<Json<Scope>, JsonRejection>) -> Response {
+    let Ok(Json(scope)) = input else {
+        return invalid("scope");
+    };
+    match tokio::task::spawn_blocking(move || resume_scope(api.github.as_deref(), &scope)).await {
+        Ok(Ok(resolved)) => Json(resolved).into_response(),
+        Ok(Err(Failure::InvalidSearchScope)) => invalid("scope"),
+        Ok(Err(error)) => failure(error),
+        Err(_) => failure(Failure::Storage),
+    }
 }
 
 #[derive(Deserialize)]
