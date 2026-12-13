@@ -47,6 +47,8 @@ jobs:
           make bootstrap 2>&1 | tee .quality/reports/bootstrap.log
       - name: Run gates and prove fixture failures
         run: make qualify-tools
+      - name: Check backend and CLI test coverage
+        run: make test-rust-coverage
       - name: Retain quality reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,8 +72,8 @@ jobs:
         run: |
           brew install k6 uv
           make bootstrap-app
-      - name: Check product code, coverage and API contracts
-        run: make check-product
+      - name: Check product code, Swift tests and API contracts
+        run: make check-static test-swift-package check-contract
       - name: Verify packaged launcher, helper and CLI
         run: make check-packaged-smoke
       - name: Verify packaged SQLite migration and corpus retrieval

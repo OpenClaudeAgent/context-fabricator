@@ -36,9 +36,7 @@ final class AnswersUITests: XCTestCase {
     let composerFrame = question.frame
     let runFrame = app.buttons["answer-pipeline-run"].frame
     question.typeKey(.return, modifierFlags: [])
-    let verification = app.buttons["answer-pipeline-stage-verification"]
-    XCTAssertTrue(verification.waitForExistence(timeout: 5))
-    verification.click()
+    selectVerification(in: app)
     XCTAssertTrue(app.staticTexts["answer-pipeline-withheld"].waitForExistence(timeout: 10))
     XCTAssertEqual(question.frame, composerFrame)
     XCTAssertEqual(app.buttons["answer-pipeline-run"].frame, runFrame)
@@ -61,6 +59,16 @@ final class AnswersUITests: XCTestCase {
     verifyPipelineEmbedding(in: app)
     app.buttons["answer-pipeline-close"].click()
     XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+  }
+
+  private func selectVerification(in app: XCUIApplication) {
+    // On small displays the last row exists below the sidebar viewport.
+    let verification = app.buttons["answer-pipeline-stage-verification"]
+    XCTAssertTrue(verification.waitForExistence(timeout: 5))
+    app.buttons["answer-pipeline-stage-retrieval"].scroll(byDeltaX: 0, deltaY: -400)
+    XCTAssertTrue(verification.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    verification.click()
+    XCTAssertTrue(verification.wait(for: \.isSelected, toEqual: true, timeout: 5))
   }
 
   private func verifyPipelineEmbedding(in app: XCUIApplication) {
@@ -89,12 +97,13 @@ final class AnswersUITests: XCTestCase {
     question.typeText("Jetmarker")
     XCTAssertEqual(question.value as? String, "Jetmarker")
     question.typeKey(.return, modifierFlags: [])
-    app.buttons["answer-pipeline-stage-verification"].click()
+    selectVerification(in: app)
     let result = app.staticTexts.matching(
       NSPredicate(format: "value == %@", "Jetmarker waits 73 ms.")
     ).firstMatch
     XCTAssertTrue(result.waitForExistence(timeout: 10))
     captureWindow("Native Answers benchmarks - verified answer", in: app)
+    app.buttons["answer-pipeline-stage-retrieval"].scroll(byDeltaX: 0, deltaY: 400)
     app.buttons["answer-pipeline-stage-corpus"].click()
     let file = app.staticTexts.matching(NSPredicate(format: "value == %@", "note.txt")).firstMatch
     XCTAssertTrue(file.waitForExistence(timeout: 5))
@@ -192,21 +201,14 @@ final class AnswersUITests: XCTestCase {
       NSPredicate(format: "value == %@", "Conclusion: cancelled")
     ).firstMatch
     XCTAssertTrue(answer.exists)
-    // Clicking the element directly makes XCTest scroll the already-visible result pane.
-    let window = app.windows.firstMatch
-    let buttonFrame = inspect.frame
-    XCTAssertTrue(window.frame.contains(buttonFrame))
-    window.coordinate(withNormalizedOffset: .zero)
-      .withOffset(
-        CGVector(
-          dx: buttonFrame.midX - window.frame.minX,
-          dy: buttonFrame.midY - window.frame.minY)
-      )
-      .click()
+    // The inspector sheet can be wider than its parent window.
+    XCTAssertTrue(inspect.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertTrue(app.sheets.firstMatch.frame.contains(inspect.frame))
+    inspect.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     XCTAssertTrue(app.buttons["answer-pipeline-stage-retrieval"].isSelected)
     app.buttons["answer-pipeline-stage-embedding"].click()
     XCTAssertTrue(app.staticTexts["Exact workflow attempt"].exists)
-    app.buttons["answer-pipeline-stage-verification"].click()
+    selectVerification(in: app)
     XCTAssertTrue(answer.exists)
   }
 
@@ -293,7 +295,7 @@ final class AnswersUITests: XCTestCase {
     XCTAssertTrue(fallback.wait(for: \.isHittable, toEqual: true, timeout: 10))
     fallback.click()
     app.buttons["answer-pipeline-run"].click()
-    app.buttons["answer-pipeline-stage-verification"].click()
+    selectVerification(in: app)
     let answer = app.staticTexts.matching(
       NSPredicate(format: "value == %@", "Driftmarker waits 108 ms.")
     ).firstMatch
@@ -592,7 +594,7 @@ final class AnswersUITests: XCTestCase {
     XCTAssertTrue(entry.waitForExistence(timeout: 5))
     entry.click()
     assertTraceText(question, identifier: "session-answer-question", in: app)
-    app.buttons["view-answer-trace"].click()
+    app.sheets.firstMatch.buttons["view-answer-trace"].click()
     let panes = app.radioGroups["trace-inspector-pane"]
     XCTAssertTrue(panes.waitForExistence(timeout: 5))
     panes.radioButtons["Spans"].click()

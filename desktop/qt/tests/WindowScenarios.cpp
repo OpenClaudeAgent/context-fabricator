@@ -110,18 +110,30 @@ void verifySetupEmbeddingAlignment(QQuickWindow &window) {
     auto *toggle = item(window, "setupOptionalEmbedding");
     auto *row = item(window, "setupSemanticSearchRow");
     auto *review = item(window, "reviewInferenceSetup");
-    const auto footer = review->mapToScene(QPointF());
+    auto *dialog =
+        await([&] { return window.findChild<QObject *>("inferenceSetupDialog"); }, "setup dialog");
+    // The right-to-left footer Flow can still be laying out after the dialog opens.
     await(
         [&] {
-            return qAbs(toggle->mapToScene(QPointF(toggle->width(), 0)).x() -
-                        row->mapToScene(QPointF(row->width(), 0)).x()) <= 2;
+            const auto right = dialog->property("x").toReal() + dialog->property("width").toReal() -
+                               dialog->property("rightPadding").toReal();
+            return dialog->property("opened").toBool() && review->width() > 0 &&
+                   qAbs(sceneBounds(*review).right() - right) <= 1;
+        },
+        "setup footer aligned against the right margin");
+    await(
+        [&] {
+            return row->width() > 0 && toggle->width() > 0 &&
+                   qAbs(sceneBounds(*toggle).right() - sceneBounds(*row).right()) <= 2;
         },
         "right-aligned semantic search switch");
+    const auto footer = sceneBounds(*review);
     click(window, "setupOptionalEmbedding");
     item(window, "setupAutomaticEmbedding");
-    if (!toggle->property("checked").toBool() || review->mapToScene(QPointF()) != footer)
-        qFatal("Enabling semantic search moved the setup footer");
+    await([&] { return toggle->property("checked").toBool(); }, "semantic search enabled");
     capture(window, "09d-model-setup-semantic-search.png");
+    if (sceneBounds(*review) != footer)
+        qFatal("Enabling semantic search moved the setup footer");
     QTest::keyClick(&window, Qt::Key_Escape);
     await([&] { return !find(window.contentItem(), "setupOptionalEmbedding"); }, "closed setup");
 }
