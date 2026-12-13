@@ -202,7 +202,7 @@ add_subdirectory(${app_directory})
 add_custom_target(ctxfab_qt_qmllint DEPENDS ctxfab_qt_ui_qmllint)
 
 if(BUILD_TESTING)
-    find_package(Qt6 6.12 REQUIRED COMPONENTS Test)
+    find_package(Qt6 6.12 REQUIRED COMPONENTS Test QuickTest)
     qt_add_executable(ctxfab_qt_window_tests
         ${app_directory}/main.cpp ${app_directory}/Application.cpp tests/WindowScenarios.cpp)
     set_target_properties(ctxfab_qt_window_tests PROPERTIES EXCLUDE_FROM_ALL ON)
@@ -215,7 +215,11 @@ if(BUILD_TESTING)
     add_test(NAME qt-app-language COMMAND ctxfab_app_language_tests)
     set_tests_properties(qt-app-language PROPERTIES TIMEOUT 10)
 
-    add_test(NAME qt-qml-components COMMAND Qt6::qmltestrunner
+    # Resolve Theme through the app's static module, including singleton metadata.
+    add_executable(ctxfab_components_tests tests/ComponentTests.cpp)
+    target_link_libraries(ctxfab_components_tests PRIVATE
+        ctxfab_qt_options ctxfab_qt_ui ctxfab_qt_uiplugin Qt6::QuickTest)
+    add_test(NAME qt-qml-components COMMAND ctxfab_components_tests
         -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml")
     set_tests_properties(qt-qml-components PROPERTIES TIMEOUT 10 ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Fusion")
@@ -243,7 +247,8 @@ if(BUILD_TESTING)
     target_compile_definitions(ctxfab_github_tests PRIVATE
         CTXFAB_GITHUB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../quality/github/github_fixture.py")
     add_test(NAME qt-github COMMAND ctxfab_github_tests)
-    set_tests_properties(qt-github PROPERTIES TIMEOUT 100)
+    # Seed CTest scheduling for fresh runners without timing history.
+    set_tests_properties(qt-github PROPERTIES TIMEOUT 100 COST 26)
 
     add_executable(ctxfab_trace_tests tests/TraceInspectorTests.cpp)
     target_link_libraries(ctxfab_trace_tests PRIVATE
@@ -257,15 +262,21 @@ if(BUILD_TESTING)
     target_compile_definitions(ctxfab_answers_tests PRIVATE
         CTXFAB_ANSWER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../quality/answers/mock_worker.py")
     add_test(NAME qt-answers COMMAND ctxfab_answers_tests)
-    set_tests_properties(qt-answers PROPERTIES TIMEOUT 40)
+    set_tests_properties(qt-answers PROPERTIES TIMEOUT 40 COST 11)
 
     add_executable(ctxfab_models_tests tests/ModelLibraryTests.cpp)
     target_link_libraries(ctxfab_models_tests PRIVATE
         ctxfab_qt_options ctxfab_qt_ui Qt6::Test)
-    target_compile_definitions(ctxfab_models_tests PRIVATE
-        CTXFAB_HUB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../quality/models/hugging_face_fixture.py")
     add_test(NAME qt-models COMMAND ctxfab_models_tests)
     set_tests_properties(qt-models PROPERTIES TIMEOUT 65)
+
+    add_executable(ctxfab_model_download_tests tests/ModelDownloadTests.cpp)
+    target_link_libraries(ctxfab_model_download_tests PRIVATE
+        ctxfab_qt_options ctxfab_qt_ui Qt6::Test)
+    target_compile_definitions(ctxfab_model_download_tests PRIVATE
+        CTXFAB_HUB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../quality/models/hugging_face_fixture.py")
+    add_test(NAME qt-model-downloads COMMAND ctxfab_model_download_tests)
+    set_tests_properties(qt-model-downloads PROPERTIES TIMEOUT 65 COST 11)
 
     add_executable(ctxfab_pipeline_tests tests/PipelineTests.cpp)
     target_link_libraries(ctxfab_pipeline_tests PRIVATE ctxfab_qt_options ctxfab_qt_ui Qt6::Test)

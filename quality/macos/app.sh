@@ -37,19 +37,10 @@ check_app_coverage() {
 if [[ ${1:-} == merge-ui ]]; then
     mkdir -p "$quality_dir/reports"
     quality_begin_report report app-coverage
+    source "$quality_root/quality/macos/ui-coverage.sh"
     inputs=()
     for shard in "${native_ui_shards[@]}"; do
-        shard_dir="$2/native-ui-$shard"
-        pairs=("$shard_dir"/app.*/coverage/*.xccovreport "$shard_dir"/coverage/*.xccovreport)
-        found=0
-        for coverage in "${pairs[@]}"; do
-            [[ -f $coverage ]] || continue
-            archive=${coverage%.xccovreport}.xccovarchive
-            [[ -d $archive ]]
-            inputs+=("$coverage" "$archive")
-            found=$((found + 1))
-        done
-        [[ $found == 1 ]] || { echo "Expected one coverage pair for $shard." >&2; exit 1; }
+        native_coverage_pair "$2" "$shard"
     done
     xcrun xccov merge --outReport "$report/merged.xccovreport" \
         --outArchive "$report/merged.xccovarchive" "${inputs[@]}"

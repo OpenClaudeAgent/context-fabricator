@@ -36,7 +36,7 @@ final class AnswersUITests: XCTestCase {
     let composerFrame = question.frame
     let runFrame = app.buttons["answer-pipeline-run"].frame
     question.typeKey(.return, modifierFlags: [])
-    selectVerification(in: app)
+    try selectPipelineStage("verification", in: app)
     XCTAssertTrue(app.staticTexts["answer-pipeline-withheld"].waitForExistence(timeout: 10))
     XCTAssertEqual(question.frame, composerFrame)
     XCTAssertEqual(app.buttons["answer-pipeline-run"].frame, runFrame)
@@ -61,14 +61,29 @@ final class AnswersUITests: XCTestCase {
     XCTAssertTrue(question.waitForNonExistence(timeout: 5))
   }
 
-  private func selectVerification(in app: XCUIApplication) {
-    // On small displays the last row exists below the sidebar viewport.
-    let verification = app.buttons["answer-pipeline-stage-verification"]
-    XCTAssertTrue(verification.waitForExistence(timeout: 5))
-    app.buttons["answer-pipeline-stage-retrieval"].scroll(byDeltaX: 0, deltaY: -400)
-    XCTAssertTrue(verification.wait(for: \.isHittable, toEqual: true, timeout: 5))
-    verification.click()
-    XCTAssertTrue(verification.wait(for: \.isSelected, toEqual: true, timeout: 5))
+  private func selectPipelineStage(_ stage: String, in app: XCUIApplication) throws {
+    // The summary labels change the sidebar layout when inspection finishes.
+    let sheet = app.sheets.firstMatch
+    let benchmarks = sheet.buttons["answer-pipeline-benchmarks"]
+    XCTAssertTrue(benchmarks.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+    let sidebar = sheet.scrollViews.containing(
+      .button, identifier: "answer-pipeline-stage-retrieval"
+    ).firstMatch
+    let button = sheet.buttons["answer-pipeline-stage-\(stage)"]
+    try revealPipelineControl(button, in: sidebar)
+    clickVisibleCenter(of: button, in: sheet)
+    XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 5))
+  }
+
+  private func clickVisibleCenter(of button: XCUIElement, in sheet: XCUIElement) {
+    let frame = button.frame
+    let bounds = sheet.frame
+    guard !frame.isEmpty, bounds.contains(frame) else {
+      return XCTFail("Control outside the sheet: \(frame) in \(bounds)")
+    }
+    sheet.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY))
+      .click()
   }
 
   private func verifyPipelineEmbedding(in app: XCUIApplication) {
@@ -97,14 +112,13 @@ final class AnswersUITests: XCTestCase {
     question.typeText("Jetmarker")
     XCTAssertEqual(question.value as? String, "Jetmarker")
     question.typeKey(.return, modifierFlags: [])
-    selectVerification(in: app)
+    try selectPipelineStage("verification", in: app)
     let result = app.staticTexts.matching(
       NSPredicate(format: "value == %@", "Jetmarker waits 73 ms.")
     ).firstMatch
     XCTAssertTrue(result.waitForExistence(timeout: 10))
     captureWindow("Native Answers benchmarks - verified answer", in: app)
-    app.buttons["answer-pipeline-stage-retrieval"].scroll(byDeltaX: 0, deltaY: 400)
-    app.buttons["answer-pipeline-stage-corpus"].click()
+    try selectPipelineStage("corpus", in: app)
     let file = app.staticTexts.matching(NSPredicate(format: "value == %@", "note.txt")).firstMatch
     XCTAssertTrue(file.waitForExistence(timeout: 5))
     captureWindow("Native Answers benchmarks - temporary corpus", in: app)
@@ -202,18 +216,12 @@ final class AnswersUITests: XCTestCase {
     ).firstMatch
     XCTAssertTrue(answer.exists)
     // The result is in a scroll view. Click its visible center without XCUI auto-scrolling.
-    let sheet = app.sheets.firstMatch
-    let frame = inspect.frame
-    XCTAssertFalse(frame.isEmpty)
-    XCTAssertTrue(sheet.frame.contains(frame))
-    sheet.coordinate(withNormalizedOffset: .zero)
-      .withOffset(CGVector(dx: frame.midX - sheet.frame.minX, dy: frame.midY - sheet.frame.minY))
-      .click()
+    clickVisibleCenter(of: inspect, in: app.sheets.firstMatch)
     let retrieval = app.buttons["answer-pipeline-stage-retrieval"]
     XCTAssertTrue(retrieval.wait(for: \.isSelected, toEqual: true, timeout: 5))
     app.buttons["answer-pipeline-stage-embedding"].click()
     XCTAssertTrue(app.staticTexts["Exact workflow attempt"].exists)
-    selectVerification(in: app)
+    try selectPipelineStage("verification", in: app)
     XCTAssertTrue(answer.exists)
   }
 
@@ -300,7 +308,7 @@ final class AnswersUITests: XCTestCase {
     XCTAssertTrue(fallback.wait(for: \.isHittable, toEqual: true, timeout: 10))
     fallback.click()
     app.buttons["answer-pipeline-run"].click()
-    selectVerification(in: app)
+    try selectPipelineStage("verification", in: app)
     let answer = app.staticTexts.matching(
       NSPredicate(format: "value == %@", "Driftmarker waits 108 ms.")
     ).firstMatch
@@ -351,13 +359,18 @@ final class AnswersUITests: XCTestCase {
   private func revealPipelineControl(_ control: XCUIElement, in scroll: XCUIElement) throws {
     _ = try XCTUnwrap(scroll.waitForExistence(timeout: 5) ? scroll : nil)
     _ = try XCTUnwrap(control.waitForExistence(timeout: 5) ? control : nil)
-    if !scroll.frame.contains(control.frame) {
-      scroll.scroll(byDeltaX: 0, deltaY: -400)
+    // Move only when clipped. Re-read both frames after each scroll, including on small displays.
+    for _ in 0..<3 {
+      let viewport = scroll.frame
+      let row = control.frame
+      if viewport.contains(row) || row.isEmpty { break }
+      scroll.scroll(byDeltaX: 0, deltaY: viewport.midY - row.midY)
     }
+    let hittable = control.wait(for: \.isHittable, toEqual: true, timeout: 5)
+    let frame = control.frame
     _ = try XCTUnwrap(
-      control.wait(for: \.isHittable, toEqual: true, timeout: 5)
-        && scroll.frame.contains(control.frame) ? control : nil,
-      "The source control must be visible inside its scroll view before clicking.")
+      hittable && !frame.isEmpty && scroll.frame.contains(frame) ? control : nil,
+      "Expected \(control.identifier) at \(frame) inside \(scroll.frame), hittable=\(hittable).")
   }
 
   private func checkBenchmarkSources(in app: XCUIApplication) throws {

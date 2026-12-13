@@ -1,4 +1,6 @@
+#include "BackendFixture.h"
 #include "BackendSupervisor.h"
+#include "LoopbackApiFixture.h"
 #include "Overview.h"
 
 #include <QDir>
@@ -26,11 +28,11 @@ constexpr auto LegacyJson =
     R"({"status":"ready","apiVersion":1,"connectedSources":2,)"
     R"("indexedDocuments":7,"outboundAttempts":11,"inference":"notConfigured"})";
 
-bool writeEndpoint(const QString &path, quint16 port) {
+bool writeEndpoint(const QString &path, quint16 port, qint64 processId = 123) {
     QFile file(path);
     const QJsonObject endpoint{
         {"apiVersion", 1},
-        {"processId", 123},
+        {"processId", processId},
         {"url", QStringLiteral("http://127.0.0.1:%1").arg(port)},
         {"token", QString::fromLatin1(FixtureToken)},
     };
@@ -40,12 +42,68 @@ bool writeEndpoint(const QString &path, quint16 port) {
            file.write(json) == json.size();
 }
 
+class StartupProbe final : public ctxfab::test::BackendFixture {
+  public:
+    using BackendFixture::startBackend;
+
+    bool publishWhenStarted(quint16 port, bool stale) {
+        const auto profile = marker("profile");
+        if (!QDir().mkdir(profile) ||
+            !QFile::setPermissions(profile, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                                QFileDevice::ExeOwner))
+            return false;
+        QObject::connect(&server_, &QProcess::started, &server_, [this, port, stale] {
+            const auto pid = server_.processId();
+            QVERIFY(writeEndpoint(endpoint(), port, stale ? pid + 1 : pid));
+        });
+        return true;
+    }
+};
+
 } // namespace
 
 class OverviewTests : public QObject {
     Q_OBJECT
 
   private slots:
+    void reportsFixtureExitWithoutLeakingStderr() {
+        StartupProbe probe;
+        QVERIFY(!probe.startBackend(
+            "/bin/sh", {"-c", "echo 'Permission denied: fixture-secret' >&2; exit 23"}));
+        QCOMPARE(probe.error(), "backend endpoint: server exited (code 23, Permission denied)");
+    }
+
+    void timesOutWhileTheFixtureIsAliveWithoutAnEndpoint() {
+        StartupProbe probe;
+        QVERIFY(!probe.startBackend("/bin/cat", {}, 100));
+        QCOMPARE(probe.error(), "backend endpoint: timed out");
+    }
+
+    void rejectsStaleFixtureEndpointBeforeSendingARequest() {
+        ctxfab::test::LoopbackApiFixture origin;
+        QVERIFY(origin.start());
+        StartupProbe probe;
+        const auto session = ctxfab::Session::read(origin.endpointPath());
+        QVERIFY(session.has_value());
+        QVERIFY(probe.publishWhenStarted(session->url.port(), true));
+        QVERIFY(!probe.startBackend("/bin/cat", {}));
+        QCOMPARE(probe.error(), "invalid or stale backend endpoint");
+        QVERIFY(origin.requests.isEmpty());
+    }
+
+    void rejectsAnUnreadyFixtureEvenAfterTheEndpointIsPublished() {
+        ctxfab::test::LoopbackApiFixture origin;
+        QVERIFY(origin.start());
+        origin.replies["/v1/status"] = {{.body = {}, .status = "503 Service Unavailable"}};
+        StartupProbe probe;
+        const auto session = ctxfab::Session::read(origin.endpointPath());
+        QVERIFY(session.has_value());
+        QVERIFY(probe.publishWhenStarted(session->url.port(), false));
+        QVERIFY(!probe.startBackend("/bin/cat", {}));
+        QCOMPARE(probe.error(), "GET /v1/status failed readiness check (HTTP 503)");
+        QCOMPARE(origin.requests, QList<QByteArray>{"/v1/status"});
+    }
+
     void usesTheGeneratedClient_data() {
         QTest::addColumn<QByteArray>("status");
         QTest::addColumn<QByteArray>("body");

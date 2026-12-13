@@ -4,7 +4,11 @@ source "$(dirname "$0")/../toolchain/environment.sh"
 
 require_mac
 cd "$quality_root/desktop/macos"
-"$tools_dir/xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml
+case ${1:-} in
+    "") "$tools_dir/xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml ;;
+    --reuse-analysis) [[ -n ${CI:-} ]] || exit 2 ;;
+    *) exit 2 ;;
+esac
 mkdir -p "$quality_dir/reports"
 quality_begin_report reports lifecycle-ui
 echo "Lifecycle XCUI and performance reports in $reports"
@@ -24,7 +28,11 @@ xcode=(xcodebuild -project ContextFabricator.xcodeproj -scheme ContextFabricator
     -parallel-testing-enabled NO -enableCodeCoverage NO)
 suite=ContextFabricatorUITests/BackendLifecycleUITests
 performance="$suite/testLaunchToBackendReadyPerformance"
-if ! "${xcode[@]}" build-for-testing > "$reports/build.log" 2>&1; then
+app="$work/Build/Products/Debug/Context Fabricator.app"
+if [[ ${1:-} == --reuse-analysis ]]; then
+    test -d "$app"
+    test -d "$work/Build/Products/Debug/ContextFabricatorUITests-Runner.app"
+elif ! "${xcode[@]}" build-for-testing > "$reports/build.log" 2>&1; then
     tail -n 65 "$reports/build.log" >&2
     exit 1
 fi
@@ -71,3 +79,5 @@ attachment=$(jq -er '
 ' "$reports/attachments/manifest.json")
 grep -F 'backend-unavailable' "$reports/attachments/$attachment" > /dev/null
 printf 'XCUI rejected the deliberate assertion (Xcode exit %s); attachment shows backend-unavailable. Reports in %s\n' "$status" "$reports"
+
+/bin/bash "$quality_root/quality/macos/smoke.sh" "$app" main-thread | tee "$reports/main-thread.log"

@@ -10,7 +10,7 @@ int GitHubRepositoryList::rowCount(const QModelIndex &parent) const {
 }
 
 QVariant GitHubRepositoryList::data(const QModelIndex &index, int role) const {
-    if (role != EntryRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) {
+    if (role != EntryRole || !index.isValid() || !checkIndex(index)) {
         return {};
     }
     return QVariant::fromValue(entries_.at(index.row()));

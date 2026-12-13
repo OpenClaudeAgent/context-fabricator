@@ -79,7 +79,7 @@ La suite `qt-github` lance aussi la fixture GitHub Python sur un port local. Ell
 
 La suite `qt-github` vérifie aussi la collecte manuelle de l’historique, la reprise après purge et l’ouverture du span de collecte avec le vrai serveur. `qt-traces` couvre les pages de spans et de journaux, la sélection exacte du span, les traces liées et la reprise après une erreur de chargement. Elle vérifie aussi les statistiques d’usage, la conservation de la dernière lecture réussie et le JSON exporté avec un identifiant 64 bits.
 
-La suite `qt-models` vérifie le catalogue et ses estimations de stockage, les états de transfert en 64 bits et la reprise après une erreur de lecture. Elle utilise le serveur Rust et la fixture Hugging Face des XCTest pour télécharger, mettre en pause, reprendre et abandonner un transfert. Le test de retrait remplace les poids dans un profil temporaire et vérifie que le serveur exige une nouvelle confirmation.
+La suite `qt-models` vérifie le catalogue et ses estimations de stockage, les états de transfert en 64 bits et la reprise après une erreur de lecture. La suite `qt-model-downloads` s’exécute dans un processus distinct et utilise le serveur Rust et la fixture Hugging Face des XCTest pour télécharger, mettre en pause, reprendre et abandonner un transfert. Le test de retrait remplace les poids dans un profil temporaire et vérifie que le serveur exige une nouvelle confirmation.
 
 La suite `qt-inference-controls` vérifie les opérations du moteur et de sélection de profil sur le fil. Elle vérifie aussi la persistance des commandes de l’index et la recherche BM25 avec le serveur Rust redémarré.
 

@@ -24,6 +24,10 @@ echo "Lifecycle tool versions and telemetry reports in $reports"
 ) 2>&1 | tee "$reports/telemetry.log"
 
 cd "$quality_root"
-/bin/bash quality/macos/test-lifecycle-ui.sh
+case ${1:-} in
+    "") /bin/bash quality/macos/test-lifecycle-ui.sh ;;
+    --telemetry-and-sanitizers) [[ -n ${CI:-} ]] || exit 2 ;;
+    *) exit 2 ;;
+esac
 /bin/bash quality/macos/test-runtime-failures.sh
 echo "Lifecycle qualification passed. Reports in $reports"

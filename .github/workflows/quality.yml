@@ -57,7 +57,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: toolchain-reports
-          path: .quality/reports/
+          path: |
+            .quality/reports/
+            ${{ job.status == 'success' && '!.quality/reports/**/*.xcresult/**' || '' }}
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 14
@@ -77,6 +79,8 @@ jobs:
           make bootstrap-app
       - name: Check product code, Swift tests and API contracts
         run: make check-static test-swift-package check-contract
+      - name: Check lifecycle and Main Thread Checker on the analysis build
+        run: bash quality/macos/test-lifecycle-ui.sh --reuse-analysis
       - name: Verify packaged launcher, helper and CLI
         run: make check-packaged-smoke
       - name: Verify packaged SQLite migration and corpus retrieval
@@ -90,7 +94,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-product-reports
-          path: .quality/reports/
+          path: |
+            .quality/reports/
+            ${{ job.status == 'success' && '!.quality/reports/**/*.xcresult/**' || '' }}
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 14
@@ -108,14 +114,16 @@ jobs:
         run: |
           brew install k6 uv
           make bootstrap-app
-      - name: Qualify lifecycle, crash reporting and sanitizers
-        run: make qualify-runtime-diagnostics
+      - name: Verify telemetry, crash reporting and both sanitizer builds
+        run: bash quality/macos/qualify-lifecycle.sh --telemetry-and-sanitizers
       - name: Retain diagnostic reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-runtime-diagnostics
-          path: .quality/reports/
+          path: |
+            .quality/reports/
+            ${{ job.status == 'success' && '!.quality/reports/**/*.xcresult/**' || '' }}
           include-hidden-files: true
           retention-days: 14
 
@@ -185,12 +193,20 @@ jobs:
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
       - name: Install app tools
         run: make bootstrap-app
+      - name: Check UI test sources on a focused qualification
+        if: inputs.native_ui_only
+        working-directory: desktop/macos
+        run: |
+          source ../../quality/toolchain/environment.sh
+          xcrun swift-format lint --strict --configuration .swift-format --recursive UITests
+          swiftlint lint --strict --no-cache --config .swiftlint.yml UITests
       - name: Build and sign the app and XCUI runner once
         run: bash quality/macos/app.sh build-ui-tests "$RUNNER_TEMP/native-ui-build.zip"
       - name: Share the signed test products
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shared-xcui-build
+          overwrite: true
           path: ${{ runner.temp }}/native-ui-build.zip
           compression-level: 0
           if-no-files-found: error
@@ -219,23 +235,22 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run packaged XCUI shard
         run: bash quality/macos/app.sh test-built-ui "$RUNNER_TEMP/native-ui-build.zip"
-      - name: Retain test results, attachments and coverage
-        if: always()
+      - name: Retain successful results, attachments and coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-ui-${{ matrix.shard }}
+          name: native-ui-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             .quality/reports/app.*/
             !.quality/reports/app.*/App.xcresult/**
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 14
-      - name: Retain the Xcode result bundle on failure
+      - name: Retain logs and the Xcode result bundle on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: xcui-failure-${{ matrix.shard }}
-          path: .quality/reports/app.*/App.xcresult/
+          name: xcui-failure-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: .quality/reports/app.*/
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 14
@@ -270,7 +285,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-app-coverage
+          name: native-app-coverage-${{ github.run_attempt }}
           path: .quality/reports/app-coverage.*/
           if-no-files-found: error
           include-hidden-files: true

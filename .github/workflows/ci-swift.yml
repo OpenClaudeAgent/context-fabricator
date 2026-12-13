@@ -39,14 +39,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Identify UI-only pushes
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Keep the full suite for PRs, new branches and pushes with missing history.
+          if [[ $GITHUB_EVENT_NAME == push && $BEFORE =~ ^[0-9a-f]{40}$ ]] &&
+             git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" HEAD -- . ':!desktop/macos/UITests/**'; then
+            echo 'ui_only=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check Swift formatting
         working-directory: desktop/macos
         run: |
           xcrun swift-format lint --strict --configuration .swift-format --recursive \
             App UITests Client/Package.swift Client/Sources Client/Tests
+      - name: Type-check the XCTest suite without launching the app
+        working-directory: desktop/macos
+        run: |
+          developer="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer"
+          find UITests -name '*.swift' -print0 | xargs -0 xcrun swiftc -typecheck -parse-as-library -swift-version 6 \
+            -warnings-as-errors -target arm64-apple-macos14.0 -F "$developer/Library/Frameworks" -I "$developer/usr/lib"
       - name: Build the real Rust backend
+        if: steps.scope.outputs.ui_only != 'true'
         run: cargo build --locked --manifest-path backend/Cargo.toml -p ctxfab-server
       - name: Exercise the Swift package and the loopback API
+        if: steps.scope.outputs.ui_only != 'true'
         env:
           CTXFAB_GITHUB_FIXTURE_STARTUP_DIAGNOSTICS: '1'
         run: |

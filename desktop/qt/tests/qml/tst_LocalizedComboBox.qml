@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../../src/ui" as Product
+import ContextFabricator as Product
 
 Item {
     width: 360
@@ -19,6 +19,8 @@ Item {
         when: windowShown
 
         function test_changesLabelsWithoutLosingSelection() {
+            compare(combo.background.radius, Product.Theme.controlRadius);
+            verify(combo.background.radius > 0);
             compare(combo.currentIndex, 2);
             compare(combo.currentText, "Thirty days");
 

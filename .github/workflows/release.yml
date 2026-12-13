@@ -18,7 +18,7 @@ on:
         type: string
         required: false
       resume_after_ui_fix:
-        description: Failed preview run ID on the parent commit. Recheck native UI and reuse qualified packages.
+        description: Failed main preview run ID. Reuse qualified packages after test-only edits.
         type: string
         required: false
       native_inference:
@@ -44,11 +44,14 @@ jobs:
       revision: ${{ steps.source.outputs.revision }}
       tag: ${{ steps.source.outputs.tag }}
       packages: ${{ steps.resume.outputs.packages }}
+      recheck_qt: ${{ steps.resume.outputs.recheck_qt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.resume_after_ui_fix && '0' || '2' }}
+      - name: Test coverage and package recovery offline
+        run: bash quality/release/test-ci-recovery.sh
       - name: Verify the original package qualification for a UI-only retry
         id: resume
         if: inputs.resume_after_ui_fix != ''
@@ -56,36 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.resume_after_ui_fix }}
           ACCEPT_REUSE: ${{ inputs.preview && inputs.create_tag && !inputs.native_inference && github.ref == 'refs/heads/main' }}
-        run: |
-          [[ $ACCEPT_REUSE == true && $RUN =~ ^[1-9][0-9]*$ ]] || exit 1
-          base=$(git rev-parse HEAD^)
-          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN"
-          gh api "$api" | jq -e --arg base "$base" '
-            .path == ".github/workflows/release.yml" and .event == "workflow_dispatch"
-            and .head_branch == "main" and .head_sha == $base and .conclusion == "failure"'
-          git diff --name-only --exit-code "$base" HEAD -- . ':!desktop/macos/UITests/**' \
-            ':!.github/workflows/release.yml' ':!.github/workflows/quality.yml'
-          gh api "$api/jobs?per_page=100" | jq -e '
-            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
-            ([
-              "Verify candidate version and revision",
-              "Qualify macOS / Swift and Rust quality gates",
-              "Qualify macOS / macOS product and packaged backend",
-              "Qualify macOS / macOS runtime diagnostics and controlled failures",
-              "Qualify macOS / macOS arm64 release package",
-              "Qualify Qt / Debian package and pinned CPU runtime (Linux x86-64)",
-              "Qualify Qt / Qt sanitizers (macOS arm64)",
-              "Qualify Qt / Qt coverage (macOS arm64)",
-              "Qualify Qt / Qt sanitizers (Linux x86-64)",
-              "Qualify Qt / Qt coverage (Linux x86-64)"
-            ] - $passed) == [] and
-            all(.jobs[];
-              .conclusion == "success" or
-              (.name | startswith("Qualify macOS / macOS UI tests (")) or
-              .name == "Qualify macOS / Native Swift application coverage" or
-              (.conclusion == "skipped" and
-                (.name == "Verify and assemble the packages" or .name == "Deliver packages to GitHub Releases")))'
-          echo "packages=$RUN" >> "$GITHUB_OUTPUT"
+        run: bash quality/release/verify-ui-retry.sh
       - name: Match the CLI, server, macOS app and tag versions
         id: source
         shell: bash
@@ -132,6 +106,14 @@ jobs:
           fi
           printf 'version=%s\nrevision=%s\ntag=%s\n' "$version" "$revision" "$tag" >> "$GITHUB_OUTPUT"
 
+      - name: Record versioned preview
+        if: inputs.preview && inputs.create_tag && github.ref == 'refs/heads/main' && !inputs.resume_after_ui_fix
+        env:
+          PREVIEW_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          printf 'Preview %s on %s. Original qualification run %s.\n' \
+            "$PREVIEW_TAG" "$GITHUB_SHA" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+
   macos:
     name: Qualify macOS
     needs: source
@@ -143,10 +125,11 @@ jobs:
   qt:
     name: Qualify Qt
     needs: source
-    if: needs.source.outputs.packages == ''
+    if: needs.source.outputs.packages == '' || needs.source.outputs.recheck_qt == 'true'
     uses: ./.github/workflows/qt.yml
     with:
       native_inference: ${{ inputs.native_inference || false }}
+      tests_only: ${{ needs.source.outputs.packages != '' }}
       versioned_package: ${{ needs.source.outputs.tag != '' }}
 
   candidate:
@@ -154,7 +137,8 @@ jobs:
     needs: [source, macos, qt]
     if: >-
       !cancelled() && needs.source.result == 'success' && needs.macos.result == 'success' &&
-      (needs.qt.result == 'success' || (needs.qt.result == 'skipped' && needs.source.outputs.packages != ''))
+      (needs.qt.result == 'success' || (needs.qt.result == 'skipped' && needs.source.outputs.packages != '' &&
+        needs.source.outputs.recheck_qt == 'false'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

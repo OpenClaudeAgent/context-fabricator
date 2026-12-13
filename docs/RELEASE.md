@@ -25,6 +25,10 @@ Run [Release candidate](../.github/workflows/release.yml) to qualify both packag
 
 Enable `preview` and `create_tag` together to publish a public prerelease with an ad hoc macOS ZIP after the functional and packaging checks. The preview uses a tag such as `v0.1.0-preview.12` and reports native app coverage in the workflow summary alongside the download link. The 90% native app coverage threshold still applies to the version tag qualification.
 
+For a transient failure on the same commit, use **Re-run failed jobs**. Coverage combines the newest successful report for each XCTest group. Failed attempts retain separate diagnostics.
+
+For a preview on `main`, `resume_after_ui_fix` accepts the original failed run ID when the versioned packages are still available and the product, toolchain and runtime checks passed. Only Swift feature UI tests and Qt C++ test files may differ. All native UI groups run again. Changes to Qt tests or incomplete Qt results also trigger the Qt test matrix. Workflow, lifecycle, fixture and product changes require full qualification.
+
 For a qualified version tag, the workflow delivers a draft. Replace its macOS ZIP with a Developer ID-signed and notarized ZIP and update the checksums before publishing.
 
 Record the source revision, package checksum, platform, installation and upgrade results, and one verified answer from each package in scope. Keep the fixture UI results and real-weight inference results identified in the release report. Include the packaged third-party notices and model download requirements with the release assets. Use a fresh pair of native and Qt screenshots when qualifying the final candidate. [Quality checks](../quality/README.md)

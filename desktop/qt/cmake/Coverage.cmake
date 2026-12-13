@@ -22,8 +22,9 @@ target_compile_options(ctxfab_qt_options INTERFACE
 target_link_options(ctxfab_qt_options INTERFACE -fprofile-instr-generate)
 
 set(coverage_binaries ctxfab_qt ctxfab_qt_window_tests ctxfab_app_language_tests ctxfab_session_tests
-    ctxfab_overview_tests ctxfab_preferences_tests ctxfab_github_tests ctxfab_trace_tests
-    ctxfab_answers_tests ctxfab_models_tests ctxfab_inference_tests ctxfab_pipeline_tests)
+    ctxfab_components_tests ctxfab_overview_tests ctxfab_preferences_tests ctxfab_github_tests ctxfab_trace_tests
+    ctxfab_answers_tests ctxfab_models_tests ctxfab_model_download_tests
+    ctxfab_inference_tests ctxfab_pipeline_tests)
 set(coverage_objects "")
 foreach(binary IN LISTS coverage_binaries)
     list(APPEND coverage_objects "$<TARGET_FILE:${binary}>")

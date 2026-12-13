@@ -10,8 +10,6 @@ quality_begin_report reports runtime
 echo "Runtime qualification reports in $reports"
 
 smoke="$quality_root/quality/macos/smoke.sh"
-app="$quality_build_dir/foundation-xcode/Build/Products/Debug/Context Fabricator.app"
-/bin/bash "$smoke" "$app" main-thread | tee "$reports/main-thread.log"
 
 work=$(quality_workspace sanitizers)
 quality_on_exit 'rm -rf -- "$work"'
@@ -38,4 +36,4 @@ for diagnostic in address thread; do
     /bin/bash "$smoke" "$app" "$diagnostic" | tee "$reports/$diagnostic.log"
     rm -rf -- "$derived"
 done
-echo "Passed Main Thread Checker, Address Sanitizer and Thread Sanitizer. Reports in $reports"
+echo "Passed Address Sanitizer and Thread Sanitizer. Reports in $reports"

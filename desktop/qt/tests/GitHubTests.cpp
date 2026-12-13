@@ -1,3 +1,4 @@
+#include "BackendFixture.h"
 #include "BackendSupervisor.h"
 #include "GitHubActionRun.h"
 #include "GitHubActionWorkflow.h"
@@ -13,7 +14,6 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QLocale>
-#include <QProcess>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QtTest>
@@ -40,43 +40,13 @@ class LinkRecorder : public QObject {
     void capture(const QUrl &url) { urls.append(url); }
 };
 
-class Process : public QProcess {
+class Fixture : public ctxfab::test::BackendFixture {
   public:
-    ~Process() override {
-        if (state() != NotRunning) {
-            terminate();
-            if (!waitForFinished(2500)) {
-                kill();
-                waitForFinished(1000);
-            }
-        }
-    }
-};
-
-class Fixture {
-  public:
-    void start(const QString &executable, bool scheduled = false) {
-        QVERIFY(directory.isValid());
-        origin.start("python3", {"-B", CTXFAB_GITHUB_FIXTURE, directory.path()});
-        QVERIFY(origin.waitForStarted());
-        QFile port(directory.filePath("port"));
-        QTRY_VERIFY_WITH_TIMEOUT(port.exists(), 8000);
-        QVERIFY(port.open(QIODevice::ReadOnly));
-        const auto number = QString::fromLatin1(port.readAll()).trimmed();
-        QVERIFY(number.toInt() > 0);
+    bool start(const QString &executable, bool scheduled = false) {
         const QString mode = scheduled ? "--github-scheduled-fixture" : "--github-fixture";
-        server.start(executable, {directory.filePath("profile"), mode, number});
-        QVERIFY(server.waitForStarted());
-        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(endpoint()), 8000);
+        return startOrigin(CTXFAB_GITHUB_FIXTURE) &&
+               startBackend(executable, {marker("profile"), mode, port_});
     }
-
-    [[nodiscard]] QString endpoint() const { return directory.filePath("profile/endpoint.json"); }
-    [[nodiscard]] QString marker(const QString &name) const { return directory.filePath(name); }
-
-  private:
-    QTemporaryDir directory;
-    Process origin;
-    Process server;
 };
 
 } // namespace
@@ -222,8 +192,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise Actions");
         }
         Fixture fixture;
-        fixture.start(executable);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable), qPrintable(fixture.error()));
         for (const auto *name :
              {"actions-fixture", "actions-dynamic-workflow", "collect-history"}) {
             QFile flag(fixture.marker(QString::fromLatin1(name)));
@@ -326,8 +295,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise history and collection traces");
         }
         Fixture fixture;
-        fixture.start(executable);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable), qPrintable(fixture.error()));
         QFile lineage(fixture.marker("collect-history"));
         QVERIFY(lineage.open(QIODevice::WriteOnly));
         lineage.close();
@@ -559,8 +527,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise the GitHub graph");
         }
         Fixture fixture;
-        fixture.start(executable, true);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable, true), qPrintable(fixture.error()));
         for (const auto *name : {"collect-graph", "second-graph-root"}) {
             QFile collect(fixture.marker(QString::fromLatin1(name)));
             QVERIFY(collect.open(QIODevice::WriteOnly));
@@ -677,8 +644,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise the GitHub scheduler");
         }
         Fixture fixture;
-        fixture.start(executable, true);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable, true), qPrintable(fixture.error()));
         ctxfab::BackendSupervisor backend(
             {.executable = {}, .directory = {}, .externalEndpoint = fixture.endpoint()});
         Connector connector(backend);
@@ -740,8 +706,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise GitHub storage");
         }
         Fixture fixture;
-        fixture.start(executable, true);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable, true), qPrintable(fixture.error()));
         ctxfab::BackendSupervisor backend(
             {.executable = {}, .directory = {}, .externalEndpoint = fixture.endpoint()});
         Connector connector(backend);
@@ -815,8 +780,7 @@ class GitHubTests : public QObject {
             QSKIP("Set CTXFAB_TEST_BACKEND_EXECUTABLE to exercise the GitHub connector");
         }
         Fixture fixture;
-        fixture.start(executable);
-        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(fixture.start(executable), qPrintable(fixture.error()));
         ctxfab::BackendSupervisor backend(
             {.executable = {}, .directory = {}, .externalEndpoint = fixture.endpoint()});
         Connector first(backend);

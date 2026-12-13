@@ -6,6 +6,9 @@ on:
       native_inference:
         type: boolean
         default: false
+      tests_only:
+        type: boolean
+        default: false
       versioned_package:
         type: boolean
         default: false
@@ -24,7 +27,40 @@ defaults:
     shell: bash
 
 jobs:
+  qt-backend:
+    name: Qt test backend (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the shared loopback server
+        run: |
+          if [[ $RUNNER_OS == Linux ]] && ! pkg-config --exists openssl; then
+            sudo apt-get update
+            sudo apt-get install -y libssl-dev pkg-config
+          fi
+          cargo build --locked --manifest-path backend/Cargo.toml -p ctxfab-server --jobs 4
+          tar -C backend/target/debug -czf "$RUNNER_TEMP/server.tar.gz" ctxfab-server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qt-backend-${{ runner.os }}
+          path: ${{ runner.temp }}/server.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
   qt:
+    needs: qt-backend
     name: Qt ${{ matrix.suite }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.suite == 'coverage' && matrix.platform == 'macOS arm64' && 30 || 25 }}
@@ -85,14 +121,15 @@ jobs:
           python3 -m venv .quality/qt-tools/qa
           .quality/qt-tools/qa/bin/pip install --only-binary=:all: -r desktop/qt/requirements-quality.txt
           echo "$PWD/.quality/qt-tools/qa/bin" >> "$GITHUB_PATH"
-      - name: Build the real Rust backend for the Qt lifecycle scenario
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qt-backend-${{ runner.os }}
+          path: ${{ runner.temp }}
+      - name: Use the shared backend for this platform
         run: |
-          mkdir -p .quality/qt/coverage
-          cargo build --locked --manifest-path backend/Cargo.toml --target-dir .quality/qt/rust \
-            -p ctxfab-server --jobs 4 2>&1 | tee .quality/qt/coverage/backend.log
-          echo "CTXFAB_TEST_BACKEND_EXECUTABLE=$PWD/.quality/qt/rust/debug/ctxfab-server" >> "$GITHUB_ENV"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/server.tar.gz" ctxfab-server
+          test -x "$RUNNER_TEMP/ctxfab-server"
+          echo "CTXFAB_TEST_BACKEND_EXECUTABLE=$RUNNER_TEMP/ctxfab-server" >> "$GITHUB_ENV"
       - name: Build, lint and run headless tests with coverage
         if: matrix.suite == 'coverage'
         working-directory: desktop/qt
@@ -139,7 +176,6 @@ jobs:
           path: |
             .quality/qt/*/configure.log
             .quality/qt/*/build.log
-            .quality/qt/*/backend.log
             .quality/qt/*/window.log
             desktop/qt/build/coverage/window-scenarios/*.png
             desktop/qt/build/coverage/window-scenarios/window.log
@@ -157,6 +193,7 @@ jobs:
           retention-days: 14
 
   linux-package:
+    if: ${{ !inputs.tests_only }}
     name: Debian package and pinned CPU runtime (Linux x86-64)
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.native_inference && 45 || 30 }}
