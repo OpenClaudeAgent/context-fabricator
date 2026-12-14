@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QLocale>
+#include <QMetaEnum>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QtTest>
@@ -55,6 +56,29 @@ class GitHubTests : public QObject {
     Q_OBJECT
 
   private slots:
+    void exposesRepositoryAndAccessStatesByTheirQmlNames() {
+        const auto credential = QMetaEnum::fromType<Connector::Credential>();
+        QCOMPARE(credential.keyToValue("Connected"), int(Connector::Connected));
+        QCOMPARE(credential.keyToValue("ReconnectRequired"), int(Connector::ReconnectRequired));
+
+        const auto features = QMetaEnum::fromType<Connector::Feature>();
+        const auto selected = features.keyToValue("BranchFiles") |
+                              features.keyToValue("CommitHistory") |
+                              features.keyToValue("Actions") | features.keyToValue("CodeGraph");
+        QCOMPARE(selected, AllFeatures);
+
+        const auto actions = QMetaEnum::fromType<Activity::Availability>();
+        QCOMPARE(actions.keyToValue("AccessRequired"), int(Activity::AccessRequired));
+        QCOMPARE(actions.keyToValue("ReconnectRequired"), int(Activity::ReconnectRequired));
+
+        const auto access = QMetaEnum::fromType<Graph::Access>();
+        QCOMPARE(access.keyToValue("Available"), int(Graph::Available));
+        QCOMPARE(access.keyToValue("Retained"), int(Graph::Retained));
+        const auto coverage = QMetaEnum::fromType<Graph::Coverage>();
+        QCOMPARE(coverage.keyToValue("NoSnapshot"), int(Graph::NoSnapshot));
+        QCOMPARE(coverage.keyToValue("Limit"), int(Graph::Limit));
+    }
+
     void keepsTheContractRevisionRange() {
         constexpr qint64 revision = 4294967294;
         ctxfab::openapi::GitHubState state;

@@ -23,7 +23,22 @@ def run_tool(command):
     return result
 
 
-def check_diagnostics(cov, inputs, diagnostics, data, log):
+def executed_enum_helpers(profdata, profile):
+    # Q_ENUM emits inline functions inside Qt SDK macros. llvm-cov can omit
+    # their executable mappings from the first-party export even though the
+    # merged instrumentation profile records calls. Require a real nonzero
+    # hash and a positive entry counter for that exact single-counter helper.
+    result = run_tool([profdata, "show", "--text", "--counts", "--function=qt_getEnum", profile])
+    if result.stderr.strip():
+        raise SystemExit(f"Unexpected LLVM enum profile diagnostics:\n{result.stderr}")
+    return set(re.findall(
+        r"^(_ZN6ctxfab(?:14qt_getEnumName|20qt_getEnumMetaObject)ENS_\w+E)\n"
+        r"# Func Hash:\n[1-9]\d*\n# Num Counters:\n1\n# Counter Values:\n[1-9]\d*$",
+        result.stdout, re.MULTILINE,
+    ))
+
+
+def check_diagnostics(cov, inputs, diagnostics, data, log, profdata, profile):
     if not diagnostics.strip():
         log.write_text("", encoding="utf-8")
         return
@@ -37,6 +52,7 @@ def check_diagnostics(cov, inputs, diagnostics, data, log):
     # LLVM emits a zero-hash placeholder when an inline function is unused in
     # one translation unit. Keep the executable mapping from the other unit.
     executed = {function["name"] for function in data["functions"] if function["count"] > 0}
+    executed.update(executed_enum_helpers(profdata, profile))
     for line in lines[1:]:
         mismatch = re.fullmatch(
             r"hash-mismatch: No profile record found for '([^']+)' with hash = 0x0", line
@@ -83,7 +99,8 @@ def collect(ctest, build, profdata, cov, binaries, sources):
         data = json.loads(report.stdout)["data"][0]
         if summary.stderr != report.stderr:
             raise SystemExit(f"LLVM report and export disagree:\n{summary.stderr}\n{report.stderr}")
-        check_diagnostics(cov, inputs, report.stderr, data, build / "coverage-diagnostics.log")
+        check_diagnostics(cov, inputs, report.stderr, data, build / "coverage-diagnostics.log",
+                          profdata, profile)
     (build / "coverage.txt").write_text(summary.stdout, encoding="utf-8")
     (build / "coverage.json").write_text(report.stdout, encoding="utf-8")
     return data

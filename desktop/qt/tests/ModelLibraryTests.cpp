@@ -3,6 +3,7 @@
 #include "LoopbackApiFixture.h"
 #include "ModelLibrary.h"
 
+#include <QMetaEnum>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -30,6 +31,12 @@ class ModelLibraryTests : public QObject {
     Q_OBJECT
 
   private slots:
+    void exposesBothModelKindsToTheQmlSearchFilter() {
+        const auto kinds = QMetaEnum::fromType<ctxfab::HubCatalog::Kind>();
+        QCOMPARE(kinds.keyToValue("Generation"), int(ctxfab::HubCatalog::Generation));
+        QCOMPARE(kinds.keyToValue("Embedding"), int(ctxfab::HubCatalog::Embedding));
+    }
+
     void rendersDownloadPhases_data() {
         QTest::addColumn<QString>("state");
         QTest::addColumn<QString>("stage");
