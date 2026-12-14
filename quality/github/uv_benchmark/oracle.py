@@ -191,7 +191,7 @@ def worker(binary, model, tmp, out):
         "--gpu-layers",
         "all",
         "--ctx-size",
-        "4096",
+        "8192",
         "--parallel",
         "1",
         "--threads",
@@ -376,7 +376,7 @@ def main():
                     r["inputTokens"] = call(
                         "/v1/chat/completions/input_tokens", payload
                     )["input_tokens"]
-                    if r["inputTokens"] > 4096 - 641:
+                    if r["inputTokens"] > 6000:
                         raise ValueError("Exact prompt exceeds production token limit")
                     r["raw"] = call("/v1/chat/completions", payload)
                     parts = json.loads(payload["messages"][1]["content"])["passages"]

@@ -50,7 +50,8 @@ class Worker(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.authenticated():
             capacity = model.with_suffix(".context")
-            context = int(capacity.read_text()) if capacity.exists() else 4_096
+            override = capacity.read_text() if capacity.exists() else "4096"
+            context = int(argument("--ctx-size") if override == "managed" else override)
             self.reply({"data": [{"id": alias, "meta": {"n_ctx": context}}]})
 
     def do_POST(self):
@@ -109,6 +110,8 @@ class Worker(BaseHTTPRequestHandler):
                 with model.with_suffix(".budget").open("a") as events:
                     events.write(f"measure:{slots}\n")
                 size = 3_456 if slots > 1 or question.startswith("Budget none") else 3_455
+                if question.startswith("Budget extended"):
+                    size = 6_001 if slots > 1 and "overflow" in question else 6_000
                 Worker.measured = payload
             self.reply({"object": "response.input_tokens", "input_tokens": size})
             return

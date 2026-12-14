@@ -12,7 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::valid_embedding_alias;
-use super::{Profile, WORKER_CONTEXT_TOKENS};
+use super::{GENERATION_CONTEXT_TOKENS, Profile};
+
+const EMBEDDING_CONTEXT_TOKENS: usize = 4_096;
 
 pub const GUARD_ARGUMENT: &str = "--guard-inference-worker";
 
@@ -128,6 +130,11 @@ pub fn run_guard(
         .mode(0o600)
         .open(&key)?
         .write_all(credential.as_bytes())?;
+    let context = if embedding {
+        EMBEDDING_CONTEXT_TOKENS
+    } else {
+        GENERATION_CONTEXT_TOKENS
+    };
     let mut command = Command::new(verify(&binary, &model, alias)?);
     command
         .env_clear()
@@ -146,7 +153,7 @@ pub fn run_guard(
             "all",
             "--ctx-size",
         ])
-        .arg(WORKER_CONTEXT_TOKENS.to_string())
+        .arg(context.to_string())
         .args(["--parallel", "1", "--threads", "4"]);
     if embedding {
         command.args([

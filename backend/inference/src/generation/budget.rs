@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::GenerationError;
-use crate::supervisor::{Client, WORKER_CONTEXT_TOKENS};
+use crate::supervisor::{Client, GENERATION_CONTEXT_TOKENS};
 
 pub(super) const OUTPUT_TOKENS: usize = 640;
+const MAX_INPUT_TOKENS: usize = 6_000;
+const _: () = assert!(MAX_INPUT_TOKENS + OUTPUT_TOKENS < GENERATION_CONTEXT_TOKENS);
 
 #[derive(Deserialize)]
 struct Count {
@@ -78,8 +80,8 @@ pub(super) fn fit<T>(
 ) -> Result<(ContextBudget, Option<Admitted<T>>), GenerationError> {
     let context = client.context_tokens(model)?;
     let limit = context
-        .min(WORKER_CONTEXT_TOKENS)
-        .saturating_sub(OUTPUT_TOKENS + 1);
+        .saturating_sub(OUTPUT_TOKENS + 1)
+        .min(MAX_INPUT_TOKENS);
     let mut budget = ContextBudget {
         proposed: plan.proposed(),
         admitted: 0,

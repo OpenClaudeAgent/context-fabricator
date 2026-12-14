@@ -11,7 +11,7 @@ use crate::{ALTERNATE_EMBEDDING_PROFILE, PROFILE};
 pub use guardian::{GUARD_ARGUMENT, run_guard};
 pub(crate) use http::Client;
 
-pub(crate) const WORKER_CONTEXT_TOKENS: usize = 4_096;
+pub(crate) const GENERATION_CONTEXT_TOKENS: usize = 8_192;
 pub use runtime::Runtime;
 pub use worker::ManagedWorker;
 

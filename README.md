@@ -67,6 +67,8 @@ Build the Qt client with the `dev` CMake preset, then run it with the local Rust
 
 Open **Answers → Inspect Pipeline → Sources** and download or activate a pinned corpus. In **Benchmarks**, select that question set and choose **Run Question** or **Run All**. **Inspect Result** opens the evidence for a completed question. Use **BM25** for a keyword run or **Hybrid** to prepare and use the local embedding index for that corpus. [macOS walkthrough](docs/SCREENSHOTS.md#pipeline-inspection) · [Qt walkthrough](docs/SCREENSHOTS-QT.md#pipeline-inspection)
 
+For an offline comparison of the two input limits, [rescore the 254 frozen questions](quality/retrieval/context-budget/README.md). This measures evidence coverage without downloading repositories or running a model.
+
 ## Project layout
 
 See [Architecture](ARCHITECTURE.md) for component boundaries, data flow and the model lifecycle.

@@ -782,6 +782,46 @@ fn retained_retrieval_counts_explain_abstention_after_restart_without_content()
 }
 
 #[test]
+fn managed_context_accepts_six_thousand_tokens_and_remeasures_overflow() -> Result<(), TestError> {
+    let work = tempfile::tempdir()?;
+    let directory = work.path().join("data");
+    seed(&directory, &FIXTURE[..2])?;
+    let model = stage_worker_fixture(&directory)?.join(GENERATION_FILE);
+    std::fs::write(model.with_extension("context"), "managed")?;
+    let mut service = Service::start(Path::new(env!("CARGO_BIN_EXE_ctxfab-server")), &directory)?;
+    for (variant, count) in [("fit", 2), ("overflow", 1)] {
+        let (answer, trace) = service.answer_with_trace(&json!({
+            "query": format!("Budget extended {variant} current outbound retry cooldown"),
+            "includeModelContext": true
+        }))?;
+        accepted(&answer, 0, "47 seconds");
+        let sources = answer.1["modelContext"]["sources"]
+            .as_array()
+            .ok_or("missing sources")?;
+        assert_eq!(sources.len(), count);
+        let generation = trace["spans"]
+            .as_array()
+            .ok_or("missing spans")?
+            .iter()
+            .find(|span| span["name"] == "answer_generation")
+            .ok_or("missing generation")?;
+        assert_eq!(
+            generation["contextBudget"],
+            json!({
+                "kind": "passages", "proposed": 2, "admitted": count,
+                "inputTokens": 6000, "inputTokenLimit": 6000, "measurements": 3 - count
+            })
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(model.with_extension("budget"))?,
+        "measure:2\ngenerate:2\nmeasure:2\nmeasure:1\ngenerate:1\n"
+    );
+    service.stop()?;
+    Ok(())
+}
+
+#[test]
 fn generation_context_budget_keeps_whole_passages_and_rejects_dropped_citations()
 -> Result<(), TestError> {
     let work = tempfile::tempdir()?;
